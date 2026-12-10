@@ -965,7 +965,13 @@ function ChatInput({
     setRetryingUnoRouter(true);
     try {
       const result = await unoRouterCatalog.refetch();
-      if (result.isError || !showUnoRouterCatalog || unoRouterProvider) return;
+      if (result.isError || !showUnoRouterCatalog) return;
+      const catalogModels = result.data?.models ?? [];
+      if (catalogModels.length === 0) return;
+      // OpenCode can keep an empty UnoRouter provider, so its presence doesn't mean its models
+      // were registered; only skip the write when every catalog model is already listed.
+      const registered = new Set(Object.keys(unoRouterProvider?.models ?? {}));
+      if (catalogModels.every((model) => registered.has(model.id))) return;
       await desktop.setUnoRouterModels(true);
       if (client) await client.location.reload({ throwOnError: true });
       await queryClient.invalidateQueries({ queryKey: qk.providers });

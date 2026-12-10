@@ -335,6 +335,78 @@ describe("ChatInput", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("registers UnoRouter models when the provider exists without them", async () => {
+    const client = createClient();
+    const qc = createQueryClient();
+    let catalogReads = 0;
+    vi.spyOn(desktop, "getUnoRouterCatalog").mockImplementation(async () => {
+      catalogReads += 1;
+      if (catalogReads <= 2) throw new Error("UnoRouter is offline");
+      return {
+        fetchedAt: Date.now(),
+        models: [
+          {
+            id: "gpt-x",
+            name: "GPT X",
+            vendor: "OpenAI",
+            free: true,
+            online: true,
+            context: 128000,
+            vision: false,
+            video: false,
+            files: false,
+            tools: true,
+          },
+        ],
+      };
+    });
+    const setUnoRouterModels = vi
+      .spyOn(desktop, "setUnoRouterModels")
+      .mockResolvedValue(undefined);
+
+    render(
+      <TestChatInput
+        client={client}
+        queryClient={qc}
+        config={{ lastModel: "unorouter/gpt-x", showUnoRouterCatalog: true }}
+      />,
+    );
+    await screen.findByRole("textbox", { name: "Message" });
+
+    // OpenCode knows the integration, but the failed startup fetch left it with no models.
+    act(() => {
+      qc.setQueryData(qk.providers, {
+        all: [
+          {
+            id: "anthropic",
+            name: "Anthropic",
+            env: [],
+            source: "api",
+            models: { "claude-3.5-sonnet": { id: "claude-3.5-sonnet", name: "Claude 3.5" } },
+          },
+          { id: "unorouter", name: "UnoRouter", env: [], source: "config", models: {} },
+        ],
+        connected: ["anthropic", "unorouter"],
+        default: { anthropic: "claude-3.5-sonnet" },
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Select model|GPT|Claude/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: "UnoRouter" }));
+    const tryAgain = await screen.findByRole(
+      "button",
+      { name: "Try again" },
+      { timeout: 5000 },
+    );
+    await act(async () => {
+      fireEvent.click(tryAgain);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(setUnoRouterModels).toHaveBeenCalledWith(true));
+    expect(client.location.reload).toHaveBeenCalled();
+  });
+
   it("adds a referenced property as a chip that names it", async () => {
     const client = createClient();
     render(<TestChatInput client={client} queryClient={createQueryClient()} />);
