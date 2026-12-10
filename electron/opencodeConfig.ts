@@ -83,6 +83,15 @@ export function createOpenCodeConfig(
     experimental: {
       todo: true,
     },
+    // BloxBot uses its own OpenCode config, so declare the local Ollama endpoint here.
+    // OpenCode discovers installed models through Ollama and exposes them as ollama/<tag>.
+    providers: {
+      ollama: {
+        settings: {
+          baseURL: "http://127.0.0.1:11434/v1",
+        },
+      },
+    },
     mcp: {
       servers: {
         [STUDIO_MCP_SERVER_NAME]: {
