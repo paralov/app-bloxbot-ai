@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Pin chats to the top of the sidebar so they stay within reach.
 - Attach videos and documents to a message, including Word, PowerPoint, Excel, OpenDocument and EPUB files, as well as images, GIFs and PDFs. Images, GIFs and PDFs are sent as they are, videos are turned into a few still frames, and documents are read as text for the model. Files can be dragged onto the message box or picked at once.
 - Attachment previews in a message show images and play videos, and PDFs and documents can be downloaded with their original names.
+- Use the model llama.cpp's local server (llama-server) is running, found at http://127.0.0.1:8080/v1 when BloxBot starts, as a llama.cpp provider in the model menu.
 
 ### Fixed
 

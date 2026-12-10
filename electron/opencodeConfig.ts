@@ -2,6 +2,11 @@ import { win32 } from "node:path";
 
 import { STUDIO_MCP_SERVER_NAME } from "../src/lib/studioMcp";
 import { DEFAULT_SYSTEM_PROMPT } from "../src/lib/systemPrompt";
+import {
+  type LlamaCppModel,
+  LLAMACPP_BASE_URL,
+  LLAMACPP_PROVIDER_ID,
+} from "../src/types/llamacpp";
 import { type UnoRouterModel, UNOROUTER_PROVIDER_ID } from "../src/types/unorouter";
 
 export const BLENDER_MCP_SERVER_NAME = "blender";
@@ -110,13 +115,54 @@ export function unoRouterProviderModels(
   return entries;
 }
 
+/** Models a running llama.cpp server answered with, in the shape OpenCode reads. */
+export function llamaCppProviderModels(
+  models: ReadonlyArray<LlamaCppModel>,
+): Record<string, UnoRouterProviderModel> {
+  const entries: Record<string, UnoRouterProviderModel> = {};
+  for (const model of models) {
+    const input = ["text"];
+    if (model.image) input.push("image");
+    if (model.video) input.push("video");
+    if (model.audio) input.push("audio");
+    entries[model.id] = {
+      name: model.name,
+      capabilities: { tools: true, input, output: ["text"] },
+      ...(model.context
+        ? { limit: { context: model.context, output: Math.min(model.context, 32_000) } }
+        : {}),
+    };
+  }
+  return entries;
+}
+
+/**
+ * llama.cpp speaks the OpenAI API but isn't in OpenCode's catalog, so it's declared as a custom
+ * provider. Its models have to be listed here because OpenCode can't discover them by itself.
+ */
+export function llamaCppProvider(models: ReadonlyArray<LlamaCppModel>) {
+  return {
+    name: "llama.cpp",
+    package: "@opencode/ai/providers/openai-compatible",
+    settings: { baseURL: LLAMACPP_BASE_URL },
+    models: llamaCppProviderModels(models),
+  };
+}
+
 export function createOpenCodeConfig(
   broker: { url: string },
   systemPrompt?: string | null,
   blender?: McpLocalServer | null,
   unoRouterModels?: ReadonlyArray<UnoRouterModel> | null,
+  llamaCppModels?: ReadonlyArray<LlamaCppModel> | null,
 ) {
-  const unoRouter = unoRouterModels?.length ? unoRouterProviderModels(unoRouterModels) : null;
+  const providers: Record<string, unknown> = {};
+  if (unoRouterModels?.length) {
+    providers[UNOROUTER_PROVIDER_ID] = { models: unoRouterProviderModels(unoRouterModels) };
+  }
+  if (llamaCppModels?.length) {
+    providers[LLAMACPP_PROVIDER_ID] = llamaCppProvider(llamaCppModels);
+  }
   return {
     // Keep OpenCode's standard automatic context compaction enabled for long sessions.
     compaction: {
@@ -143,7 +189,7 @@ export function createOpenCodeConfig(
     ]),
     // OpenCode would otherwise load skills from ~/.claude and ~/.agents, which belong to other tools.
     plugins: ["*", "-opencode.config.compatibility"],
-    ...(unoRouter ? { providers: { [UNOROUTER_PROVIDER_ID]: { models: unoRouter } } } : {}),
+    ...(Object.keys(providers).length > 0 ? { providers } : {}),
     default_agent: "studio",
     agents: {
       studio: {

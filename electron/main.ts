@@ -61,6 +61,7 @@ import {
 import { withBlender, withSystemPrompt, withUnoRouterModels } from "./opencodeConfig";
 import { channels } from "./channels";
 import { getUnoRouterCatalog, readUnoRouterKey } from "./services/UnoRouter";
+import { discoverLlamaCppModels } from "./services/LlamaCpp";
 import { makeOpenCodeLayer, OpenCode } from "./services/OpenCode";
 import { createSystemNotifier, notificationSettingsUrl } from "./systemNotifications";
 import { makeStudioMcpBrokerLayer, StudioMcpBroker } from "./services/StudioMcpBroker";
@@ -184,6 +185,9 @@ const openCodeRuntime = ManagedRuntime.make(
           ),
           Effect.catchAll(() => Effect.succeed(null)),
         ),
+      loadLlamaCppModels: () =>
+        // A server that isn't running is the usual case; the short timeout keeps startup quick.
+        Effect.promise(() => discoverLlamaCppModels({ timeoutMs: 2_000 })),
       onStartupProgress: (progress: OpenCodeStartupProgress) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send(channels.openCodeStartupProgress, progress);

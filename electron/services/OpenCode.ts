@@ -7,6 +7,7 @@ import { Context, Data, Duration, Effect, Layer, Option, Schedule, type Scope } 
 import { networkConnections, type Systeminformation } from "systeminformation";
 
 import type { OpenCodeInfo, OpenCodeStartupProgress } from "../../src/types/desktop";
+import type { LlamaCppModel } from "../../src/types/llamacpp";
 import type { UnoRouterModel } from "../../src/types/unorouter";
 import type { blenderMcpServerConfig } from "./BlenderTools";
 import { createOpenCodeConfig, OPENCODE_ISOLATION_ENV } from "../opencodeConfig";
@@ -235,6 +236,8 @@ export interface OpenCodeOptions {
   loadBlenderServer?: () => Effect.Effect<ReturnType<typeof blenderMcpServerConfig> | null>;
   /** UnoRouter's catalog when the user opted into it, or null to leave the provider as it comes. */
   loadUnoRouterModels?: () => Effect.Effect<ReadonlyArray<UnoRouterModel> | null>;
+  /** Models a running llama.cpp server answered with. An empty list means it isn't running. */
+  loadLlamaCppModels?: () => Effect.Effect<ReadonlyArray<LlamaCppModel> | null>;
   binaryCacheDirectory: string;
   fetchWithSystemCertificates?: OpenCodeBinaryOptions["fetchWithSystemCertificates"];
   workspace: string;
@@ -653,7 +656,16 @@ function prepareOpenCode(
     const unoRouterModels = options.loadUnoRouterModels
       ? yield* options.loadUnoRouterModels()
       : null;
-    const config = createOpenCodeConfig(broker.info, systemPrompt, blender, unoRouterModels);
+    const llamaCppModels = options.loadLlamaCppModels
+      ? yield* options.loadLlamaCppModels()
+      : null;
+    const config = createOpenCodeConfig(
+      broker.info,
+      systemPrompt,
+      blender,
+      unoRouterModels,
+      llamaCppModels,
+    );
     yield* fileOperation("Failed to write the OpenCode configuration", () =>
       writeFile(
         join(configDirectory, "opencode.json"),

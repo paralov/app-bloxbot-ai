@@ -4,6 +4,8 @@ import { DEFAULT_SYSTEM_PROMPT } from "@/lib/systemPrompt";
 import {
   contextTokens,
   createOpenCodeConfig,
+  llamaCppProvider,
+  llamaCppProviderModels,
   studioMcpCommand,
   unoRouterProviderModels,
   withBlender,
@@ -56,6 +58,15 @@ const catalogModel = {
   tools: true,
 };
 
+const llamaModel = {
+  id: "qwen3-8b",
+  name: "qwen3-8b",
+  context: 8_192,
+  image: true,
+  video: false,
+  audio: false,
+};
+
 describe("UnoRouter's catalog", () => {
   it("reads the context sizes UnoRouter tags", () => {
     expect(contextTokens("1.1M")).toBe(1_100_000);
@@ -89,6 +100,71 @@ describe("UnoRouter's catalog", () => {
 
     const removed = JSON.parse(withUnoRouterModels(JSON.stringify(added), null));
     expect(removed.providers).toEqual({ other: { models: { keep: {} } } });
+  });
+});
+
+describe("llama.cpp's models", () => {
+  it("declares the local server as a custom OpenAI-compatible provider", () => {
+    const config = JSON.parse(
+      JSON.stringify(createOpenCodeConfig(broker, null, null, null, [llamaModel])),
+    );
+
+    expect(config.providers.llamacpp).toEqual({
+      name: "llama.cpp",
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: { baseURL: "http://127.0.0.1:8080/v1" },
+      models: {
+        "qwen3-8b": {
+          name: "qwen3-8b",
+          capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+          limit: { context: 8_192, output: 8_192 },
+        },
+      },
+    });
+  });
+
+  it("keeps only the abilities the server reported", () => {
+    expect(llamaCppProviderModels([{ ...llamaModel, image: false }])["qwen3-8b"]).toEqual({
+      name: "qwen3-8b",
+      capabilities: { tools: true, input: ["text"], output: ["text"] },
+      limit: { context: 8_192, output: 8_192 },
+    });
+    expect(
+      llamaCppProviderModels([{ ...llamaModel, context: null }])["qwen3-8b"],
+    ).not.toHaveProperty("limit");
+  });
+
+  it("is absent when llama.cpp wasn't running, and doesn't replace other providers", () => {
+    expect(createOpenCodeConfig(broker)).not.toHaveProperty("providers");
+    expect(createOpenCodeConfig(broker, null, null, null, [])).not.toHaveProperty("providers");
+
+    const both = JSON.parse(
+      JSON.stringify(
+        createOpenCodeConfig(broker, null, null, [catalogModel], [llamaModel]),
+      ),
+    );
+    expect(both.providers.unorouter.models).toHaveProperty("acme/chat-pro");
+    expect(both.providers.llamacpp.models).toHaveProperty("qwen3-8b");
+    expect(llamaCppProvider([llamaModel]).name).toBe("llama.cpp");
+  });
+
+  it("survives prompt, Blender and catalog changes", () => {
+    const written = JSON.stringify(createOpenCodeConfig(broker, null, null, null, [llamaModel]));
+
+    const promptChanged = JSON.parse(withSystemPrompt(written, "Be brief."));
+    expect(promptChanged.providers.llamacpp.models).toHaveProperty("qwen3-8b");
+
+    const blender = {
+      type: "local" as const,
+      command: ["/blender-mcp"],
+      environment: {},
+    };
+    const blenderChanged = JSON.parse(withBlender(written, blender, null));
+    expect(blenderChanged.providers.llamacpp.models).toHaveProperty("qwen3-8b");
+
+    const catalogChanged = JSON.parse(withUnoRouterModels(written, [catalogModel]));
+    expect(catalogChanged.providers.llamacpp.models).toHaveProperty("qwen3-8b");
+    expect(catalogChanged.providers.unorouter.models).toHaveProperty("acme/chat-pro");
   });
 });
 
