@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Box, Building2, ChevronRight, FileText, Globe, Search, Shield } from "lucide-react";
 import posthog from "posthog-js/dist/module.full.no-external.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -31,9 +31,11 @@ import { connectHint, isFreeTier, providerDisplayName } from "@/lib/providerAuth
 import { checkModels, checkPreference, type ProviderCheckResult } from "@/lib/providerCheck";
 import { qk } from "@/lib/queryKeys";
 import { DEFAULT_SYSTEM_PROMPT } from "@/lib/systemPrompt";
+import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
 import { usePreferences } from "@/providers/PreferencesProvider";
 import type { ModelInfo, ProviderInfo } from "@/types";
 import type { NotificationKinds, UpdateInfo } from "@/types/desktop";
+import { UNOROUTER_PROVIDER_ID } from "@/types/unorouter";
 
 // ── Popular providers (same order as OpenCode's web UI) ──────────────
 const POPULAR_PROVIDERS = [
@@ -316,9 +318,57 @@ function ProvidersTab() {
   const [checks, setChecks] = useState<Record<string, "checking" | ProviderCheckResult>>({});
   const checkMutation = useCheckProvider();
   const providerList = useProviderList();
-  const { selectedModel, hiddenModels, toggleModelVisibility } = usePreferences();
+  const {
+    selectedModel,
+    hiddenModels,
+    toggleModelVisibility,
+    showUnoRouterCatalog,
+    setShowUnoRouterCatalog,
+  } = usePreferences();
   const allModels = useAllModels();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const queryClient = useQueryClient();
+  const { client } = useOpenCodeClient();
+  const [syncingUnoRouter, setSyncingUnoRouter] = useState(false);
+
+  async function applyUnoRouterModels(enabled: boolean) {
+    // OpenCode only serves models it can see in its config, so this has to land before the tab.
+    await desktop.setUnoRouterModels(enabled);
+    if (client) await client.location.reload({ throwOnError: true });
+    await queryClient.invalidateQueries({ queryKey: qk.providers });
+    await queryClient.invalidateQueries({ queryKey: qk.unoRouterCatalog });
+  }
+
+  async function toggleUnoRouterModels() {
+    if (syncingUnoRouter) return;
+    const next = !showUnoRouterCatalog;
+    setSyncingUnoRouter(true);
+    try {
+      await applyUnoRouterModels(next);
+      setShowUnoRouterCatalog(next);
+    } catch {
+      notify.error("Couldn't update UnoRouter's models", {
+        description: "Check the connection and try again.",
+      });
+    } finally {
+      setSyncingUnoRouter(false);
+    }
+  }
+
+  /** A new key can change which models UnoRouter lets through, so re-register the catalog. */
+  async function syncUnoRouterAfterConnect() {
+    if (syncingUnoRouter || !showUnoRouterCatalog) return;
+    setSyncingUnoRouter(true);
+    try {
+      await applyUnoRouterModels(true);
+    } catch {
+      notify.error("Couldn't update UnoRouter's models", {
+        description: "Reopen Settings to try again.",
+      });
+    } finally {
+      setSyncingUnoRouter(false);
+    }
+  }
 
   // Bumped whenever a provider's credential changes, so a check that was
   // running for the old credential can't report onto the new one.
@@ -375,6 +425,11 @@ function ProvidersTab() {
     // A new credential makes any earlier or running check stale.
     forgetCheck(provider.id);
     setExpanded((current) => new Set([...current, provider.id]));
+    if (provider.id === UNOROUTER_PROVIDER_ID) {
+      // The key decides which models UnoRouter lists, so drop a copy read before it existed.
+      if (showUnoRouterCatalog) void syncUnoRouterAfterConnect();
+      else void queryClient.invalidateQueries({ queryKey: qk.unoRouterCatalog });
+    }
     notify.success(`${provider.name} connected`, {
       name: "provider_connected",
       action: {
@@ -391,6 +446,9 @@ function ProvidersTab() {
     try {
       await disconnectMutation.mutateAsync(provider.id);
       forgetCheck(provider.id);
+      if (provider.id === UNOROUTER_PROVIDER_ID) {
+        void queryClient.invalidateQueries({ queryKey: qk.unoRouterCatalog });
+      }
       notify.success(
         hasZenKey(provider)
           ? "OpenCode Zen key removed. The free models are still available."
@@ -422,10 +480,15 @@ function ProvidersTab() {
     (modelsByProvider.get(providerId) ?? []).filter((model) =>
       `${model.name} ${model.id}`.toLowerCase().includes(needle),
     );
+  const unoRouterCredentialed =
+    providerList?.all.find((provider) => provider.id === UNOROUTER_PROVIDER_ID)?.source !==
+    "custom";
 
   const connected = allProviders.filter(
     (p) =>
       connectedProviders.includes(p.id) &&
+      // The catalog makes OpenCode list UnoRouter's models even before a key is saved.
+      (p.id !== UNOROUTER_PROVIDER_ID || unoRouterCredentialed) &&
       (matches(p, providerDisplayName(p)) || (needle && matchingModels(p.id).length > 0)),
   );
 
@@ -507,6 +570,36 @@ function ProvidersTab() {
           />
         </div>
       )}
+
+      <div className="mt-5 rounded-lg border bg-card px-3 py-2.5">
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">UnoRouter models</div>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              Adds every model UnoRouter routes to OpenCode, and a tab that searches them by name or
+              company. Off unless you use UnoRouter.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showUnoRouterCatalog}
+            aria-label="Show UnoRouter models in the model picker"
+            aria-busy={syncingUnoRouter}
+            disabled={syncingUnoRouter}
+            onClick={() => void toggleUnoRouterModels()}
+            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+              showUnoRouterCatalog ? "bg-foreground" : "bg-border"
+            }`}
+          >
+            <span
+              className={`inline-block h-3 w-3 rounded-full bg-background transition-transform ${
+                showUnoRouterCatalog ? "translate-x-3.5" : "translate-x-0.5"
+              }`}
+            />
+          </button>
+        </div>
+      </div>
 
       {recommendGo && (
         <div className="mt-6 rounded-lg border bg-card p-4">

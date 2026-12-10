@@ -13,10 +13,18 @@ import {
   StudioTargetSchema,
   type StudioTargetSelection,
 } from "./studioTarget";
+import type { UnoRouterCatalog } from "./unorouter";
 
 const MutableStrings = Schema.mutable(Schema.Array(Schema.String));
 
 export const ThemePreferenceSchema = Schema.Literal("light", "dark", "system");
+
+export const SessionFolderSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+});
+
+export type SessionFolder = typeof SessionFolderSchema.Type;
 export const DetailedAnalyticsPreferenceSchema = Schema.Literal("unset", "enabled", "disabled");
 
 export type ThemePreference = typeof ThemePreferenceSchema.Type;
@@ -41,6 +49,14 @@ export const AppConfigSchema = Schema.mutable(
     // Highest analytics policy notice the user has seen; 0 predates the opt-out model.
     analyticsNoticeVersion: Schema.Number,
     studioTargetsBySession: Schema.Record({ key: Schema.String, value: StudioTargetSchema }),
+    // Chats kept at the top of the sidebar, newest pin first.
+    pinnedSessions: MutableStrings,
+    // Chats grouped into folders the user made, listed in the order shown.
+    sessionFolders: Schema.mutable(Schema.Array(SessionFolderSchema)),
+    // Which folder each chat is in, by session ID.
+    sessionFolderAssignments: Schema.Record({ key: Schema.String, value: Schema.String }),
+    // Adds a tab that searches UnoRouter's live catalog to the model picker.
+    showUnoRouterCatalog: Schema.Boolean,
     // Chats someone chose to use for work that has nothing to do with Studio.
     chatsWithoutStudio: MutableStrings,
     // Places someone picked by hand, as opposed to whichever Studio happened to be open.
@@ -70,6 +86,10 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   detailedAnalytics: "unset",
   analyticsNoticeVersion: 0,
   studioTargetsBySession: {},
+  pinnedSessions: [],
+  sessionFolders: [],
+  sessionFolderAssignments: {},
+  showUnoRouterCatalog: false,
   chatsWithoutStudio: [],
   chatsWithChosenPlace: [],
   routedTargetsBySession: {},
@@ -171,6 +191,10 @@ export interface DesktopApi {
   onOpenCodeStartupProgress(listener: (progress: OpenCodeStartupProgress) => void): () => void;
   getVersion(): Promise<string>;
   getInstructionFiles(): Promise<readonly InstructionFile[]>;
+  /** UnoRouter's public catalog of every chat model it routes, connected or not. */
+  getUnoRouterCatalog(): Promise<UnoRouterCatalog>;
+  /** Copies the catalog into OpenCode's config, or removes it, and reloads it. */
+  setUnoRouterModels(enabled: boolean): Promise<void>;
   /** BloxBot's AGENTS.md, which is empty until the user writes something. */
   readInstructions(): Promise<string>;
   saveInstructions(text: string): Promise<void>;

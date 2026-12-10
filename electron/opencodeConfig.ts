@@ -2,6 +2,12 @@ import { win32 } from "node:path";
 
 import { STUDIO_MCP_SERVER_NAME } from "../src/lib/studioMcp";
 import { DEFAULT_SYSTEM_PROMPT } from "../src/lib/systemPrompt";
+import {
+  type LlamaCppModel,
+  LLAMACPP_BASE_URL,
+  LLAMACPP_PROVIDER_ID,
+} from "../src/types/llamacpp";
+import { type UnoRouterModel, UNOROUTER_PROVIDER_ID } from "../src/types/unorouter";
 
 export const BLENDER_MCP_SERVER_NAME = "blender";
 
@@ -69,11 +75,94 @@ const agentSystem = (systemPrompt: string | null | undefined, hasBlender: boolea
   return hasBlender ? `${base}\n\n${BLENDER_PROMPT}` : base;
 };
 
+const CONTEXT_TAG = /^(\d+(?:\.\d+)?)([KM])$/i;
+
+/** "262.1K" and "1.1M" as token counts, or null when UnoRouter didn't tag a size. */
+export function contextTokens(context: string | null): number | null {
+  const match = context ? CONTEXT_TAG.exec(context) : null;
+  if (!match?.[1] || !match[2]) return null;
+  const scale = match[2].toUpperCase() === "M" ? 1_000_000 : 1_000;
+  return Math.round(Number(match[1]) * scale);
+}
+
+export interface UnoRouterProviderModel {
+  name: string;
+  capabilities: {
+    tools: boolean;
+    input: string[];
+    output: string[];
+  };
+  limit?: { context: number; output: number };
+}
+
+/** UnoRouter's catalog in the shape OpenCode reads from `providers.unorouter.models`. */
+export function unoRouterProviderModels(
+  models: ReadonlyArray<UnoRouterModel>,
+): Record<string, UnoRouterProviderModel> {
+  const entries: Record<string, UnoRouterProviderModel> = {};
+  for (const model of models) {
+    const context = contextTokens(model.context);
+    const input = ["text"];
+    if (model.vision) input.push("image");
+    if (model.video) input.push("video");
+    if (model.files) input.push("pdf");
+    entries[model.id] = {
+      name: model.name,
+      capabilities: { tools: model.tools, input, output: ["text"] },
+      ...(context ? { limit: { context, output: Math.min(context, 32_000) } } : {}),
+    };
+  }
+  return entries;
+}
+
+/** Models a running llama.cpp server answered with, in the shape OpenCode reads. */
+export function llamaCppProviderModels(
+  models: ReadonlyArray<LlamaCppModel>,
+): Record<string, UnoRouterProviderModel> {
+  const entries: Record<string, UnoRouterProviderModel> = {};
+  for (const model of models) {
+    const input = ["text"];
+    if (model.image) input.push("image");
+    if (model.video) input.push("video");
+    if (model.audio) input.push("audio");
+    entries[model.id] = {
+      name: model.name,
+      capabilities: { tools: true, input, output: ["text"] },
+      ...(model.context
+        ? { limit: { context: model.context, output: Math.min(model.context, 32_000) } }
+        : {}),
+    };
+  }
+  return entries;
+}
+
+/**
+ * llama.cpp speaks the OpenAI API but isn't in OpenCode's catalog, so it's declared as a custom
+ * provider. Its models have to be listed here because OpenCode can't discover them by itself.
+ */
+export function llamaCppProvider(models: ReadonlyArray<LlamaCppModel>) {
+  return {
+    name: "llama.cpp",
+    package: "@opencode/ai/providers/openai-compatible",
+    settings: { baseURL: LLAMACPP_BASE_URL },
+    models: llamaCppProviderModels(models),
+  };
+}
+
 export function createOpenCodeConfig(
   broker: { url: string },
   systemPrompt?: string | null,
   blender?: McpLocalServer | null,
+  unoRouterModels?: ReadonlyArray<UnoRouterModel> | null,
+  llamaCppModels?: ReadonlyArray<LlamaCppModel> | null,
 ) {
+  const providers: Record<string, unknown> = {};
+  if (unoRouterModels?.length) {
+    providers[UNOROUTER_PROVIDER_ID] = { models: unoRouterProviderModels(unoRouterModels) };
+  }
+  if (llamaCppModels?.length) {
+    providers[LLAMACPP_PROVIDER_ID] = llamaCppProvider(llamaCppModels);
+  }
   return {
     // Keep OpenCode's standard automatic context compaction enabled for long sessions.
     compaction: {
@@ -100,6 +189,7 @@ export function createOpenCodeConfig(
     ]),
     // OpenCode would otherwise load skills from ~/.claude and ~/.agents, which belong to other tools.
     plugins: ["*", "-opencode.config.compatibility"],
+    ...(Object.keys(providers).length > 0 ? { providers } : {}),
     default_agent: "studio",
     agents: {
       studio: {
@@ -131,5 +221,29 @@ export function withBlender(
   if (blender) config.mcp.servers[BLENDER_MCP_SERVER_NAME] = blender;
   else delete config.mcp.servers[BLENDER_MCP_SERVER_NAME];
   config.agents.studio.system = agentSystem(systemPrompt, !!blender);
+  return JSON.stringify(config, null, 2);
+}
+
+/** Adds or removes UnoRouter's catalog in a config OpenCode has already read. */
+export function withUnoRouterModels(
+  contents: string,
+  models: ReadonlyArray<UnoRouterModel> | null,
+): string {
+  const config = JSON.parse(contents);
+  const providers = config.providers ?? {};
+  if (models && models.length > 0) {
+    providers[UNOROUTER_PROVIDER_ID] = {
+      ...providers[UNOROUTER_PROVIDER_ID],
+      models: unoRouterProviderModels(models),
+    };
+  } else {
+    const provider = providers[UNOROUTER_PROVIDER_ID];
+    if (provider) {
+      delete provider.models;
+      if (Object.keys(provider).length === 0) delete providers[UNOROUTER_PROVIDER_ID];
+    }
+  }
+  if (Object.keys(providers).length > 0) config.providers = providers;
+  else delete config.providers;
   return JSON.stringify(config, null, 2);
 }

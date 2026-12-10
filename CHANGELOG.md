@@ -7,6 +7,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Turn on UnoRouter models in Settings, Providers, to add the models your UnoRouter key can use to OpenCode and to the model menu. Without a key, or when the key's model list can't be read, every model UnoRouter offers is shown. A UnoRouter tab searches them by name or company, shows what each one can do (images, video, files, tools) and whether it's free, and the option stays off unless you choose it.
+- Group chats into folders. Create folders in the sidebar, drag a chat into one or use its + to start a chat there, move a chat back out, and the folders are still there next time you open BloxBot.
+- Pin chats to the top of the sidebar so they stay within reach.
+- Attach videos and documents to a message, including Word, PowerPoint, Excel, OpenDocument and EPUB files, as well as images, GIFs and PDFs. Images, GIFs and PDFs are sent as they are, videos are turned into a few still frames, and documents are read as text for the model. Files can be dragged onto the message box or picked at once.
+- Attachment previews in a message show images and play videos, and PDFs and documents can be downloaded with their original names.
+- Use the model llama.cpp's local server (llama-server) is running, found at http://127.0.0.1:8080/v1 when BloxBot starts, as a llama.cpp provider in the model menu.
+
+### Fixed
+
+- Videos now become a few still frames for the model, as intended, instead of always being sent as a file. The app's security policy was blocking its own video reader.
+
+### Changed
+
+- Attachments are limited to 20 MB each, 20 MB in total and five files per message.
+
 ## [0.15.1] - 2026-11-06
 
 ### Changed

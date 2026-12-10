@@ -1,5 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
 import type { SerializedEditorState } from "lexical";
-import { Paperclip, Plus } from "lucide-react";
+import { FileText, Paperclip, Play, Plus } from "lucide-react";
 import posthog from "posthog-js/dist/module.full.no-external.js";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import GoalPill from "@/components/GoalPill";
@@ -18,49 +19,51 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useAbort } from "@/hooks/mutations/useAbort";
 import { useSendMessage } from "@/hooks/mutations/useSendMessage";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
-import { useAllModels, useConnectedProviders } from "@/hooks/useProviders";
+import { useAllModels, useConnectedProviders, useProviderList } from "@/hooks/useProviders";
 import { useSessionGoal } from "@/hooks/useSessionGoal";
 import { useIsBusy } from "@/hooks/useSessionStatuses";
 import { useTodos } from "@/hooks/useTodos";
+import { useUnoRouterCatalog } from "@/hooks/useUnoRouterCatalog";
 import { analyticsProperties } from "@/lib/analytics";
+import {
+  ATTACHMENT_ACCEPT,
+  ATTACHMENT_HINT,
+  type Attachment,
+  describeFile,
+  MAX_ATTACHMENTS,
+  MAX_FILE_BYTES,
+  MAX_TOTAL_BYTES,
+  normalizeAttachment,
+  type OutgoingFile,
+  prepareAttachment,
+  prepareOutgoingFiles,
+} from "@/lib/attachments";
+import { desktop } from "@/lib/desktop";
 import { EXPLORER_WAIT_NOTICES, OBJECT_DRAG_NAME_TYPE, OBJECT_DRAG_TYPE } from "@/lib/explorer";
 import { notify } from "@/lib/notifications";
-import { needsStudio } from "@/lib/promptSuggestions";
+import { CLIENT_COMMANDS, needsStudio, parseSlashCommand } from "@/lib/promptSuggestions";
+import { qk } from "@/lib/queryKeys";
 import { splitModelKey } from "@/lib/splitModelKey";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
+import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
 import { usePreferences } from "@/providers/PreferencesProvider";
 import { useStudioTargetOptional } from "@/providers/StudioTargetProvider";
 import type { ModelInfo } from "@/types";
+import { UNOROUTER_PROVIDER_ID, type UnoRouterModel } from "@/types/unorouter";
 
-// ── Image attachment helpers ────────────────────────────────────────────
+let attachmentCounter = 0;
 
-interface ImageAttachment {
-  id: string;
-  dataUrl: string;
+// ── Lightbox overlay ────────────────────────────────────────────────────
+
+interface LightboxItem {
+  url: string;
   mime: string;
   filename: string;
 }
 
-const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
-const MAX_ATTACHMENTS = 5;
-
-let attachmentCounter = 0;
-
-function fileToDataURL(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(new Error("Failed to read file"));
-    reader.readAsDataURL(file);
-  });
-}
-
-// ── Lightbox overlay ────────────────────────────────────────────────────
-
 const LightboxOverlay = memo(function LightboxOverlay({
-  urls,
+  items,
   index,
   slideDir,
   animKey,
@@ -68,7 +71,7 @@ const LightboxOverlay = memo(function LightboxOverlay({
   onPrev,
   onNext,
 }: {
-  urls: string[];
+  items: LightboxItem[];
   index: number;
   slideDir: "left" | "right" | null;
   animKey: number;
@@ -76,7 +79,8 @@ const LightboxOverlay = memo(function LightboxOverlay({
   onPrev: () => void;
   onNext: () => void;
 }) {
-  const hasMultiple = urls.length > 1;
+  const hasMultiple = items.length > 1;
+  const current = items[index];
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
@@ -141,13 +145,26 @@ const LightboxOverlay = memo(function LightboxOverlay({
           </svg>
         </button>
       )}
-      <img
-        key={animKey}
-        src={urls[index]}
-        alt={`Attachment ${index + 1} of ${urls.length}`}
-        className={`max-h-[85vh] max-w-[90vw] rounded-lg object-contain shadow-2xl ${slideClass}`}
-        onClick={(e) => e.stopPropagation()}
-      />
+      {current?.mime.startsWith("video/") ? (
+        // biome-ignore lint/a11y/useMediaCaption: this is the person's own attachment, not a video for watching
+        <video
+          key={animKey}
+          src={current.url}
+          controls
+          autoPlay
+          playsInline
+          className={`max-h-[85vh] max-w-[90vw] rounded-lg object-contain shadow-2xl ${slideClass}`}
+          onClick={(e) => e.stopPropagation()}
+        />
+      ) : (
+        <img
+          key={animKey}
+          src={current?.url}
+          alt={current ? current.filename : `Attachment ${index + 1} of ${items.length}`}
+          className={`max-h-[85vh] max-w-[90vw] rounded-lg object-contain shadow-2xl ${slideClass}`}
+          onClick={(e) => e.stopPropagation()}
+        />
+      )}
       {hasMultiple && (
         <button
           type="button"
@@ -173,7 +190,7 @@ const LightboxOverlay = memo(function LightboxOverlay({
       )}
       {hasMultiple && (
         <div className="animate-fade-in-up absolute bottom-6 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1 text-xs font-medium text-white/80 backdrop-blur-sm">
-          {index + 1} / {urls.length}
+          {index + 1} / {items.length}
         </div>
       )}
     </div>
@@ -268,7 +285,7 @@ function effortLabel(variant: string | null): string {
 /** What was in the message box when something else took over the screen, by chat. */
 interface Draft {
   text: string;
-  attachments: ImageAttachment[];
+  attachments: Attachment[];
   editorState?: SerializedEditorState;
 }
 
@@ -276,16 +293,6 @@ const KEPT_DRAFTS_KEY = "bloxbot-kept-drafts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isAttachment(value: unknown): value is ImageAttachment {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.dataUrl === "string" &&
-    typeof value.mime === "string" &&
-    typeof value.filename === "string"
-  );
 }
 
 /** Only the outline Lexical needs to start reading a saved state. */
@@ -306,14 +313,18 @@ function isKeptDraft(value: unknown): value is [string, Draft] {
     isRecord(draft) &&
     typeof draft.text === "string" &&
     Array.isArray(draft.attachments) &&
-    draft.attachments.every(isAttachment)
+    draft.attachments.every((attachment) => normalizeAttachment(attachment) !== null)
   );
 }
 
 /** A draft's text is worth keeping even when its editor state isn't, which then restores as text. */
 function keptDraft([id, draft]: [string, Draft]): [string, Draft] {
-  if (draft.editorState === undefined || isEditorState(draft.editorState)) return [id, draft];
-  const { editorState: _unreadable, ...rest } = draft;
+  const attachments = draft.attachments.flatMap(
+    (attachment) => normalizeAttachment(attachment) ?? [],
+  );
+  const normalized = { ...draft, attachments };
+  if (draft.editorState === undefined || isEditorState(draft.editorState)) return [id, normalized];
+  const { editorState: _unreadable, ...rest } = normalized;
   return [id, rest];
 }
 
@@ -341,6 +352,21 @@ function keepDrafts() {
   }
 }
 
+/** Work that finished after its chat closed waits there as a draft instead of landing elsewhere. */
+function keepDraft(sessionID: string | null, text: string, attachments: Attachment[]) {
+  if (!sessionID) return;
+  const draft = savedDrafts.get(sessionID);
+  const known = new Set((draft?.attachments ?? []).map((attachment) => attachment.id));
+  savedDrafts.set(sessionID, {
+    text: draft?.text || text,
+    attachments: [
+      ...(draft?.attachments ?? []),
+      ...attachments.filter((attachment) => !known.has(attachment.id)),
+    ].slice(0, MAX_ATTACHMENTS),
+    editorState: draft?.editorState,
+  });
+}
+
 window.addEventListener("beforeunload", keepDrafts);
 
 function ChatInput({
@@ -363,6 +389,13 @@ function ChatInput({
   } = useExplorerReference();
   const allModels = useAllModels();
   const connectedProviders = useConnectedProviders();
+  const providerList = useProviderList();
+  const unoRouterProvider = providerList?.all.find(
+    (provider) => provider.id === UNOROUTER_PROVIDER_ID,
+  );
+  // Adding the catalog makes OpenCode list the provider; only a real credential means it works.
+  const unoRouterConnected =
+    connectedProviders.includes(UNOROUTER_PROVIDER_ID) && unoRouterProvider?.source !== "custom";
   const { activeSessionId, activeSessionIdRef } = useActiveSession();
   const isBusy = useIsBusy(activeSessionId);
   const {
@@ -370,9 +403,37 @@ function ChatInput({
     selectedVariant,
     hiddenModels,
     unavailableModels,
+    showUnoRouterCatalog,
     setSelectedModel,
     setSelectedVariant,
   } = usePreferences();
+  const [selectedProviderId, selectedModelId] = selectedModel
+    ? splitModelKey(selectedModel)
+    : [undefined, undefined];
+  const [modelPickerMode, setModelPickerMode] = useState<"connected" | "unorouter">("connected");
+  useEffect(() => {
+    if (!showUnoRouterCatalog && modelPickerMode === "unorouter") {
+      setModelPickerMode("connected");
+    }
+  }, [modelPickerMode, showUnoRouterCatalog]);
+  const unoRouterCatalog = useUnoRouterCatalog(
+    (showUnoRouterCatalog && modelPickerMode === "unorouter") ||
+      selectedProviderId === UNOROUTER_PROVIDER_ID,
+  );
+  const queryClient = useQueryClient();
+  const { client } = useOpenCodeClient();
+  const [retryingUnoRouter, setRetryingUnoRouter] = useState(false);
+  const selectedModelInfo = selectedModelId
+    ? allModels.find(
+        (model) => model.providerId === selectedProviderId && model.id === selectedModelId,
+      )
+    : undefined;
+  const selectedCatalogModel =
+    !selectedModelInfo && selectedProviderId === UNOROUTER_PROVIDER_ID
+      ? unoRouterCatalog.data?.models.find((model) => model.id === selectedModelId)
+      : undefined;
+  const modelDisplay =
+    selectedModelInfo?.name ?? selectedCatalogModel?.name ?? selectedModelId ?? "Select model";
   const studioTarget = useStudioTargetOptional();
   const studioTargetReference = studioTarget?.promptReference ?? null;
   const studioId = studioTarget?.selected?.key ?? null;
@@ -402,7 +463,7 @@ function ChatInput({
   }, [selectedModel, allModels]);
 
   const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isDraggingObject, setIsDraggingObject] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -418,10 +479,13 @@ function ChatInput({
   const dragCounterRef = useRef(0);
   const rejectTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const previousSessionRef = useRef(activeSessionId);
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const preparingRef = useRef(false);
   const failedSendRef = useRef<{
     sessionId: string | null;
     text: string;
-    attachments: ImageAttachment[];
+    attachments: Attachment[];
   } | null>(null);
   const sendMessage = useSendMessage({
     onError: (error) => {
@@ -539,82 +603,141 @@ function ChatInput({
     };
   }, []);
 
-  const addImageFiles = useCallback(
+  const addQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const addFilesNow = useCallback(
     async (files: FileList | File[]) => {
-      const toAdd: File[] = [];
-      for (const file of Array.from(files)) {
-        if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
-          notify.error("That file isn't an image. Try a PNG, JPEG, GIF, or WebP instead.");
-          triggerRejectShake();
-          continue;
-        }
-        if (file.size > MAX_IMAGE_SIZE) {
-          notify.error("That image is too large. Please use one under 20 MB.");
-          triggerRejectShake();
-          continue;
-        }
-        toAdd.push(file);
+      // Validate here, not before the queue, so a second pick sees the first pick's attachments.
+      const current = attachmentsRef.current;
+      const room = MAX_ATTACHMENTS - current.length;
+      if (room <= 0) {
+        notify.error(`Maximum ${MAX_ATTACHMENTS} attachments allowed`);
+        triggerRejectShake();
+        return;
       }
-      if (toAdd.length === 0) return;
+
+      let total = current.reduce((sum, attachment) => sum + (attachment.size ?? 0), 0);
+      const accepted: File[] = [];
+      for (const file of Array.from(files)) {
+        if (accepted.length >= room) {
+          notify.error(`Only ${room} more attachment${room === 1 ? "" : "s"} allowed`);
+          triggerRejectShake();
+          break;
+        }
+        if (!describeFile(file)) {
+          notify.error(`That file type isn't supported. Try ${ATTACHMENT_HINT.toLowerCase()}.`);
+          triggerRejectShake();
+          continue;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          notify.error("That file is too large", {
+            description: `${file.name} is over 20 MB. Attach a smaller file.`,
+          });
+          triggerRejectShake();
+          continue;
+        }
+        if (total + file.size > MAX_TOTAL_BYTES) {
+          notify.error("Those attachments are too large together", {
+            description: "Files can add up to 20 MB per message.",
+          });
+          triggerRejectShake();
+          continue;
+        }
+        accepted.push(file);
+        total += file.size;
+      }
+      if (accepted.length === 0) return;
+
+      const sessionAtAdd = activeSessionIdRef.current;
       const results = await Promise.allSettled(
-        toAdd.map(async (file) => {
-          const dataUrl = await fileToDataURL(file);
-          return { dataUrl, mime: file.type, filename: file.name };
-        }),
+        accepted.map((file) => prepareAttachment(file, `file-${++attachmentCounter}`)),
       );
-      const succeeded: { dataUrl: string; mime: string; filename: string }[] = [];
-      for (const r of results) {
-        if (r.status === "fulfilled") {
-          succeeded.push(r.value);
+      const succeeded: Attachment[] = [];
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          succeeded.push(result.value);
         } else {
-          notify.error("Failed to read an image file");
+          const reason =
+            result.reason instanceof Error ? result.reason.message : "Couldn't read that file";
+          notify.error("Attachment not added", { description: reason });
           triggerRejectShake();
         }
       }
       if (succeeded.length === 0) return;
-      setAttachments((prev) => {
-        const remaining = MAX_ATTACHMENTS - prev.length;
-        if (remaining <= 0) {
-          notify.error(`Maximum ${MAX_ATTACHMENTS} images allowed`);
-          triggerRejectShake();
-          return prev;
-        }
-        const allowed = succeeded.slice(0, remaining);
-        if (succeeded.length > remaining) {
-          notify.error(`Only ${remaining} more image(s) allowed`);
-          triggerRejectShake();
-        }
-        return [
-          ...prev,
-          ...allowed.map((s) => ({
-            id: `img-${++attachmentCounter}`,
-            dataUrl: s.dataUrl,
-            mime: s.mime,
-            filename: s.filename,
-          })),
-        ];
+      // A slow document can outlive the chat it was chosen in; it belongs to that chat's draft.
+      if (activeSessionIdRef.current !== sessionAtAdd) {
+        keepDraft(sessionAtAdd, "", succeeded);
+        return;
+      }
+
+      const latest = attachmentsRef.current;
+      const known = new Set(latest.map((attachment) => attachment.id));
+      const fresh = succeeded.filter((attachment) => !known.has(attachment.id));
+      const roomNow = Math.max(0, MAX_ATTACHMENTS - latest.length);
+      const added = fresh.slice(0, roomNow);
+      if (fresh.length > added.length) {
+        notify.error(
+          `Only ${roomNow} more attachment${roomNow === 1 ? "" : "s"} allowed`,
+          { description: "The rest of those files weren't added." },
+        );
+        triggerRejectShake();
+      }
+      if (added.length === 0) return;
+      setAttachments((previous) => {
+        const currentIds = new Set(previous.map((attachment) => attachment.id));
+        return [...previous, ...added.filter((attachment) => !currentIds.has(attachment.id))];
       });
     },
     [triggerRejectShake],
+  );
+  const addFiles = useCallback(
+    (files: FileList | File[]) => {
+      // One batch at a time, so overlapping picks share the same count and byte budget.
+      const adding = addQueueRef.current.then(() => addFilesNow(files));
+      addQueueRef.current = adding.catch(() => undefined);
+      return adding;
+    },
+    [addFilesNow],
   );
 
   const removeAttachment = useCallback((id: string) => {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   }, []);
-  const lightboxUrls = useMemo(() => attachments.map((a) => a.dataUrl), [attachments]);
+  const lightboxItems = useMemo(
+    () =>
+      attachments
+        .filter((attachment) => attachment.kind === "image" || attachment.kind === "video")
+        .map((attachment) => ({
+          url: attachment.dataUrl,
+          mime: attachment.mime,
+          filename: attachment.filename,
+        })),
+    [attachments],
+  );
+  const openAttachment = useCallback(
+    (attachment: Attachment) => {
+      const index = lightboxItems.findIndex(
+        (item) => item.url === attachment.dataUrl && item.filename === attachment.filename,
+      );
+      if (index < 0) return;
+      setLightboxIndex(index);
+      setLbSlideDir(null);
+      setLbAnimKey((k) => k + 1);
+    },
+    [lightboxItems],
+  );
   const closeLightbox = useCallback(() => setLightboxIndex(null), []);
   const lightboxPrev = useCallback(() => {
     setLbSlideDir("right");
     setLbAnimKey((k) => k + 1);
     setLightboxIndex((i) =>
-      i !== null ? (i - 1 + attachments.length) % attachments.length : null,
+      i !== null ? (i - 1 + lightboxItems.length) % lightboxItems.length : null,
     );
-  }, [attachments.length]);
+  }, [lightboxItems.length]);
   const lightboxNext = useCallback(() => {
     setLbSlideDir("left");
     setLbAnimKey((k) => k + 1);
-    setLightboxIndex((i) => (i !== null ? (i + 1) % attachments.length : null));
-  }, [attachments.length]);
+    setLightboxIndex((i) => (i !== null ? (i + 1) % lightboxItems.length : null));
+  }, [lightboxItems.length]);
 
   const onDragEnter = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -648,9 +771,9 @@ function ChatInput({
         referenceObject(
           objectIndex.get(path) ?? { name: e.dataTransfer.getData(OBJECT_DRAG_NAME_TYPE), path },
         );
-      else if (e.dataTransfer.files.length > 0) addImageFiles(e.dataTransfer.files);
+      else if (e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files);
     },
-    [addImageFiles, objectIndex, referenceObject],
+    [addFiles, objectIndex, referenceObject],
   );
 
   const modelsByProvider = useMemo(() => {
@@ -667,6 +790,8 @@ function ChatInput({
     const groups: Record<string, { providerName: string; models: ModelInfo[] }> = {};
     for (const model of allModels) {
       if (!connectedProviders.includes(model.providerId)) continue;
+      // The catalog registers UnoRouter's models even before a key is saved.
+      if (model.providerId === UNOROUTER_PROVIDER_ID && !unoRouterConnected) continue;
       const modelKey = `${model.providerId}/${model.id}`;
       if (hiddenModels.has(modelKey)) continue;
       if (query) {
@@ -690,9 +815,37 @@ function ChatInput({
       return groups[aId].providerName.localeCompare(groups[bId].providerName);
     });
     return entries;
-  }, [allModels, connectedProviders, hiddenModels, modelSearch]);
+  }, [allModels, connectedProviders, hiddenModels, modelSearch, unoRouterConnected]);
 
-  function handleSubmit() {
+  const unoRouterModels = useMemo(() => {
+    const models = (unoRouterCatalog.data?.models ?? []).filter(
+      (model) => !hiddenModels.has(`${UNOROUTER_PROVIDER_ID}/${model.id}`),
+    );
+    const query = modelSearch.toLowerCase().trim();
+    if (!query) return models;
+    return models.filter((model) =>
+      `${model.name} ${model.id} ${model.vendor} ${model.free ? "free" : ""}`
+        .toLowerCase()
+        .includes(query),
+    );
+  }, [modelSearch, unoRouterCatalog.data, hiddenModels]);
+
+  /** Puts a message that didn't send back where the person can try again. */
+  function restoreSubmitted(text: string, list: Attachment[]) {
+    if (text) promptEditorRef.current?.insertText(text);
+    if (list.length > 0) {
+      setAttachments((current) => {
+        const currentIds = new Set(current.map((attachment) => attachment.id));
+        return [...list.filter((attachment) => !currentIds.has(attachment.id)), ...current].slice(
+          0,
+          MAX_ATTACHMENTS,
+        );
+      });
+    }
+  }
+
+  async function handleSubmit() {
+    if (preparingRef.current) return;
     const editorText = promptEditorRef.current?.getText() ?? text;
     const trimmed = editorText.trim();
     if (!trimmed && attachments.length === 0) return;
@@ -701,42 +854,85 @@ function ChatInput({
       else notify.error(sendBlock);
       return;
     }
+
     const submittedText = editorText;
     const submittedAttachments = attachments;
-    const images =
-      attachments.length > 0
-        ? attachments.map((a) => ({ mime: a.mime, url: a.dataUrl, filename: a.filename }))
-        : undefined;
+    const sessionAtSubmit = activeSessionId;
+    const parsed = parseSlashCommand(trimmed);
+    const runsAsCommand =
+      parsed !== null &&
+      (CLIENT_COMMANDS.some((command) => command.name === parsed.name) ||
+        commands.some((command) => command.name === parsed.name));
+    // Commands still run while a reply streams; an ordinary message waits in the box.
+    if (isBusy && !runsAsCommand) return;
+
+    // The snapshot leaves the box before anything asynchronous, so text and files added while a
+    // video is sampled belong to the next message instead of being cleared with this one.
+    promptEditorRef.current?.clear();
+    setText("");
+    setAttachments([]);
+
+    let files: OutgoingFile[] | undefined;
+    if (submittedAttachments.length > 0) {
+      preparingRef.current = true;
+      try {
+        // A video is sampled here rather than sent as bytes, since this OpenCode line
+        // has no video input.
+        files = await prepareOutgoingFiles(submittedAttachments, {
+          onVideoUnreadable: (attachment) => {
+            notify.message("Couldn't read this video's frames", {
+              description: `${attachment.filename} will be sent as a file instead.`,
+            });
+          },
+        });
+      } catch (error) {
+        notify.error("Couldn't prepare the attachments", {
+          description: error instanceof Error ? error.message : undefined,
+        });
+        if (activeSessionIdRef.current === sessionAtSubmit) {
+          restoreSubmitted(submittedText, submittedAttachments);
+        } else {
+          keepDraft(sessionAtSubmit, submittedText, submittedAttachments);
+        }
+        return;
+      } finally {
+        preparingRef.current = false;
+      }
+      if (activeSessionIdRef.current !== sessionAtSubmit) {
+        // It was meant for the chat that is no longer open, so wait for it there.
+        keepDraft(sessionAtSubmit, submittedText, submittedAttachments);
+        return;
+      }
+    }
+
     const ranCommand = runCommand(trimmed, {
-      images,
+      files,
       system: studioTargetReference,
       onFailed: (error) => {
         notify.error("Command failed", { description: error.message });
-        if (activeSessionIdRef.current !== activeSessionId) return;
-        promptEditorRef.current?.insertText(submittedText);
-        setAttachments(submittedAttachments);
+        if (activeSessionIdRef.current !== sessionAtSubmit) {
+          keepDraft(sessionAtSubmit, submittedText, submittedAttachments);
+          return;
+        }
+        restoreSubmitted(submittedText, submittedAttachments);
       },
     });
-    if (ranCommand) {
-      setText("");
-      setAttachments([]);
-      promptEditorRef.current?.clear();
+    if (ranCommand) return;
+    if (isBusy) {
+      // The chat started working while the attachments were being prepared.
+      restoreSubmitted(submittedText, submittedAttachments);
       return;
     }
-    if (isBusy) return;
     // Only a message that goes to the agent uses a Studio. Commands like /model and /new run here,
     // and a message typed while the chat is busy isn't sent.
     if (needsStudio(trimmed)) studioTarget?.noteRouted?.();
     failedSendRef.current = {
-      sessionId: activeSessionId,
+      sessionId: sessionAtSubmit,
       text: submittedText,
       attachments: submittedAttachments,
     };
-    setText("");
-    setAttachments([]);
-    promptEditorRef.current?.clear();
     void sendMessage
-      .mutateAsync({ text: trimmed || " ", images, studioTargetReference })
+      .mutateAsync({ text: trimmed || " ", files, studioTargetReference })
       .catch(() => undefined);
   }
 
@@ -747,14 +943,46 @@ function ChatInput({
     setModelSearch("");
   }
 
-  const [selectedProviderId, selectedModelId] = selectedModel
-    ? splitModelKey(selectedModel)
-    : [undefined, undefined];
-  const modelDisplay = selectedModelId
-    ? (allModels.find(
-        (model) => model.providerId === selectedProviderId && model.id === selectedModelId,
-      )?.name ?? selectedModelId)
-    : "Select model";
+  function handleUnoRouterClick(model: UnoRouterModel) {
+    if (!unoRouterConnected) {
+      setShowModelPicker(false);
+      setModelSearch("");
+      notify.error("Connect UnoRouter first", {
+        description:
+          "Add your UnoRouter API key in Settings → Providers, then pick the model again.",
+      });
+      onOpenSettings?.();
+      return;
+    }
+    setSelectedModel(`${UNOROUTER_PROVIDER_ID}/${model.id}`);
+    setShowModelPicker(false);
+    setModelSearch("");
+  }
+
+  /** A retry after the startup catalog failed has to teach OpenCode the models too. */
+  async function retryUnoRouterCatalog() {
+    if (retryingUnoRouter) return;
+    setRetryingUnoRouter(true);
+    try {
+      const result = await unoRouterCatalog.refetch();
+      if (result.isError || !showUnoRouterCatalog) return;
+      const catalogModels = result.data?.models ?? [];
+      if (catalogModels.length === 0) return;
+      // OpenCode can keep an empty UnoRouter provider, so its presence doesn't mean its models
+      // were registered; only skip the write when every catalog model is already listed.
+      const registered = new Set(Object.keys(unoRouterProvider?.models ?? {}));
+      if (catalogModels.every((model) => registered.has(model.id))) return;
+      await desktop.setUnoRouterModels(true);
+      if (client) await client.location.reload({ throwOnError: true });
+      await queryClient.invalidateQueries({ queryKey: qk.providers });
+    } catch {
+      notify.error("Couldn't apply UnoRouter's models", {
+        description: "Check the connection and try again.",
+      });
+    } finally {
+      setRetryingUnoRouter(false);
+    }
+  }
 
   function renderProviderGroup(
     providerId: string,
@@ -811,11 +1039,11 @@ function ChatInput({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp"
+          accept={ATTACHMENT_ACCEPT}
           multiple
           className="hidden"
           onChange={(e) => {
-            if (e.target.files) addImageFiles(e.target.files);
+            if (e.target.files) addFiles(e.target.files);
             e.target.value = "";
           }}
         />
@@ -830,43 +1058,77 @@ function ChatInput({
         >
           {attachments.length > 0 && (
             <div className="flex gap-2 overflow-x-auto px-3 pt-2 pb-1">
-              {attachments.map((a, idx) => (
-                <div key={a.id} className="group relative shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLightboxIndex(idx);
-                      setLbSlideDir(null);
-                      setLbAnimKey((k) => k + 1);
-                    }}
-                    className="block cursor-zoom-in overflow-hidden rounded-lg border transition-opacity hover:opacity-80"
-                  >
-                    <img src={a.dataUrl} alt={a.filename} className="h-16 w-16 object-cover" />
-                  </button>
-                  <button
-                    onClick={() => removeAttachment(a.id)}
-                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-foreground text-background opacity-0 transition-opacity group-hover:opacity-100"
-                    title="Remove"
-                  >
-                    <svg
-                      width="8"
-                      height="8"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="3"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+              {attachments.map((a) => {
+                const extension = a.filename.split(".").pop()?.slice(0, 4).toUpperCase() || "FILE";
+                return (
+                  <div key={a.id} className="group relative shrink-0">
+                    {a.kind === "image" || a.kind === "video" ? (
+                      <button
+                        type="button"
+                        onClick={() => openAttachment(a)}
+                        className="relative block cursor-zoom-in overflow-hidden rounded-lg border transition-opacity hover:opacity-80"
+                        title={`Preview ${a.filename}`}
+                      >
+                        {a.kind === "video" ? (
+                          <>
+                            <video
+                              src={a.dataUrl}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              aria-label={a.filename}
+                              className="h-16 w-16 object-cover"
+                            />
+                            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25 text-white">
+                              <Play aria-hidden="true" size={16} fill="currentColor" />
+                            </span>
+                          </>
+                        ) : (
+                          <img
+                            src={a.dataUrl}
+                            alt={a.filename}
+                            className="h-16 w-16 object-cover"
+                          />
+                        )}
+                      </button>
+                    ) : (
+                      <a
+                        href={a.dataUrl}
+                        download={a.filename}
+                        title={`Download ${a.filename}`}
+                        className="flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-lg border bg-muted/30 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      >
+                        <FileText aria-hidden="true" size={20} />
+                        <span className="max-w-[56px] truncate px-1 text-[9px] font-semibold uppercase">
+                          {extension}
+                        </span>
+                      </a>
+                    )}
+                    <button
+                      onClick={() => removeAttachment(a.id)}
+                      className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-foreground text-background opacity-0 transition-opacity group-hover:opacity-100"
+                      title="Remove"
                     >
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                  <div className="mt-0.5 max-w-[64px] truncate text-center text-xs text-muted-foreground">
-                    {a.filename}
+                      <svg
+                        width="8"
+                        height="8"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                    <div className="mt-0.5 max-w-[64px] truncate text-center text-xs text-muted-foreground">
+                      {a.filename}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -895,21 +1157,21 @@ function ChatInput({
                 const items = e.clipboardData.items;
                 const imageFiles: File[] = [];
                 for (const item of Array.from(items)) {
-                  if (item.kind === "file" && ACCEPTED_IMAGE_TYPES.includes(item.type)) {
+                  if (item.kind === "file" && item.type.startsWith("image/")) {
                     const file = item.getAsFile();
                     if (file) imageFiles.push(file);
                   }
                 }
                 if (imageFiles.length > 0) {
                   e.preventDefault();
-                  addImageFiles(imageFiles);
+                  addFiles(imageFiles);
                 }
               }}
               placeholder={
                 isDragging
                   ? isDraggingObject
                     ? "Drop to reference this object..."
-                    : "Drop images here..."
+                    : "Drop images, videos, or documents here..."
                   : "Describe what you want to build..."
               }
             />
@@ -920,7 +1182,7 @@ function ChatInput({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className={`flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${rejectShake ? "animate-reject-shake text-destructive" : ""}`}
-                title="Attach images"
+                title="Attach files"
               >
                 <Paperclip aria-hidden="true" size={14} />
               </button>
@@ -929,7 +1191,10 @@ function ChatInput({
                 open={showModelPicker}
                 onOpenChange={(open) => {
                   setShowModelPicker(open);
-                  if (!open) setModelSearch("");
+                  if (!open) {
+                    setModelSearch("");
+                    setModelPickerMode("connected");
+                  }
                 }}
               >
                 <PopoverTrigger asChild>
@@ -941,23 +1206,179 @@ function ChatInput({
                 <PopoverContent
                   side="top"
                   align="start"
-                  className="flex max-h-80 w-80 flex-col p-0!"
+                  className="flex max-h-96 w-80 flex-col p-0!"
                 >
+                  <div
+                    className="flex shrink-0 gap-1 border-b px-2 py-1.5"
+                    role="tablist"
+                    aria-label="Model source"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={modelPickerMode === "connected"}
+                      onClick={() => {
+                        setModelPickerMode("connected");
+                        setModelSearch("");
+                      }}
+                      className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                        modelPickerMode === "connected"
+                          ? "bg-accent text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Your models
+                    </button>
+                    {showUnoRouterCatalog && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={modelPickerMode === "unorouter"}
+                        onClick={() => {
+                          setModelPickerMode("unorouter");
+                          setModelSearch("");
+                        }}
+                        className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                          modelPickerMode === "unorouter"
+                            ? "bg-accent text-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        UnoRouter
+                      </button>
+                    )}
+                  </div>
                   <MenuSearch
                     inputRef={modelSearchRef}
                     value={modelSearch}
                     onChange={setModelSearch}
-                    placeholder="Search models..."
+                    placeholder={
+                      modelPickerMode === "unorouter"
+                        ? "Search UnoRouter models..."
+                        : "Search models..."
+                    }
                   />
                   <div className="min-h-0 flex-1 overflow-y-auto p-1">
-                    {modelsByProvider.map(([id, group]) => renderProviderGroup(id, group))}
-                    {modelsByProvider.length === 0 && (
-                      <MenuLabel className="text-center">
-                        {modelSearch ? `No models matching "${modelSearch}"` : "No models yet"}
-                      </MenuLabel>
+                    {modelPickerMode === "connected" ? (
+                      <>
+                        {modelsByProvider.map(([id, group]) => renderProviderGroup(id, group))}
+                        {modelsByProvider.length === 0 && (
+                          <MenuLabel className="text-center">
+                            {modelSearch ? `No models matching "${modelSearch}"` : "No models yet"}
+                          </MenuLabel>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {!unoRouterConnected && (
+                          <div className="mx-1 mb-1 rounded-md border bg-card px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                            Connect UnoRouter to use its models. All {unoRouterModels.length} are
+                            already listed here.
+                          </div>
+                        )}
+                        {unoRouterCatalog.isPending && (
+                          <MenuLabel className="text-center">Loading UnoRouter's models…</MenuLabel>
+                        )}
+                        {unoRouterCatalog.isError && (
+                          <div className="px-2 py-2 text-center text-xs text-muted-foreground">
+                            <p>Couldn't read UnoRouter's catalog.</p>
+                            <button
+                              type="button"
+                              onClick={() => void retryUnoRouterCatalog()}
+                              disabled={retryingUnoRouter}
+                              className="mt-1.5 rounded-md bg-secondary px-2 py-1 font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+                            >
+                              {retryingUnoRouter ? "Trying…" : "Try again"}
+                            </button>
+                          </div>
+                        )}
+                        {!unoRouterCatalog.isPending &&
+                          !unoRouterCatalog.isError &&
+                          unoRouterModels.map((model) => {
+                            const fullId = `${UNOROUTER_PROVIDER_ID}/${model.id}`;
+                            const refused = unavailableModels.has(fullId);
+                            return (
+                              <MenuItem
+                                key={model.id}
+                                checked={selectedModel === fullId}
+                                disabled={!unoRouterConnected || refused}
+                                description={
+                                  refused
+                                    ? "Not offered in your region"
+                                    : `${model.vendor} · ${model.free ? "Free" : "Paid"}${
+                                        model.context ? ` · ${model.context} context` : ""
+                                      }`
+                                }
+                                title={[
+                                  model.vision ? "Vision" : null,
+                                  model.video ? "Video" : null,
+                                  model.files ? "Files" : null,
+                                  model.tools ? "Tools" : null,
+                                  !model.online ? "Offline right now" : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                                onClick={() => handleUnoRouterClick(model)}
+                              >
+                                <span className="truncate">{model.name}</span>
+                                {model.free ? (
+                                  <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400">
+                                    Free
+                                  </span>
+                                ) : null}
+                                {!model.online ? (
+                                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                                    offline
+                                  </span>
+                                ) : null}
+                              </MenuItem>
+                            );
+                          })}
+                        {!unoRouterCatalog.isPending &&
+                          !unoRouterCatalog.isError &&
+                          unoRouterModels.length === 0 && (
+                            <MenuLabel className="text-center">
+                              {modelSearch
+                                ? `No UnoRouter models matching "${modelSearch}"`
+                                : "No UnoRouter models right now"}
+                            </MenuLabel>
+                          )}
+                      </>
                     )}
                   </div>
-                  {onOpenSettings ? (
+                  {modelPickerMode === "unorouter" ? (
+                    <div className="flex shrink-0 items-center justify-between gap-2 border-t px-2 py-1.5 text-xs text-muted-foreground">
+                      <span className="truncate">
+                        {unoRouterCatalog.data
+                          ? `${unoRouterCatalog.data.models.length} models on unorouter.com`
+                          : "unorouter.com"}
+                      </span>
+                      {unoRouterConnected ? (
+                        <button
+                          type="button"
+                          onClick={() => void retryUnoRouterCatalog()}
+                          disabled={unoRouterCatalog.isFetching || retryingUnoRouter}
+                          className="shrink-0 font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                        >
+                          {unoRouterCatalog.isFetching || retryingUnoRouter
+                            ? "Refreshing…"
+                            : "Refresh"}
+                        </button>
+                      ) : onOpenSettings ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowModelPicker(false);
+                            setModelSearch("");
+                            onOpenSettings();
+                          }}
+                          className="shrink-0 font-medium text-foreground transition-opacity hover:opacity-80"
+                        >
+                          Connect UnoRouter
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : onOpenSettings ? (
                     <div className="shrink-0 border-t p-1">
                       <MenuItem
                         role="button"
@@ -1018,9 +1439,9 @@ function ChatInput({
         </div>
       </div>
 
-      {lightboxIndex !== null && attachments[lightboxIndex] && (
+      {lightboxIndex !== null && lightboxItems[lightboxIndex] && (
         <LightboxOverlay
-          urls={lightboxUrls}
+          items={lightboxItems}
           index={lightboxIndex}
           slideDir={lbSlideDir}
           animKey={lbAnimKey}

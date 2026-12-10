@@ -152,7 +152,7 @@ export function useComposerCommands(actions: {
     name: string,
     argument: string,
     sessionID: string,
-    images: ReadonlyArray<{ mime: string; url: string; filename?: string }>,
+    files: ReadonlyArray<{ mime: string; url: string; filename?: string }>,
     system: string | null,
   ) {
     if (!client) return;
@@ -163,7 +163,7 @@ export function useComposerCommands(actions: {
         name,
         parts: [
           { type: "text", text: argument },
-          ...images.map((image) => ({ type: "file", ...image })),
+          ...files.map((file) => ({ type: "file", ...file })),
         ],
         model: providerID && modelID ? { providerID, modelID } : undefined,
         variant: selectedVariant ?? undefined,
@@ -184,7 +184,7 @@ export function useComposerCommands(actions: {
   function run(
     text: string,
     context: {
-      images?: ReadonlyArray<{ mime: string; url: string; filename?: string }>;
+      files?: ReadonlyArray<{ mime: string; url: string; filename?: string }>;
       system?: string | null;
       onFailed: (error: Error) => void;
     },
@@ -207,7 +207,7 @@ export function useComposerCommands(actions: {
           parsed.name,
           parsed.input,
           activeSessionId,
-          context.images ?? [],
+          context.files ?? [],
           context.system ?? null,
         );
     running.catch((error: unknown) => {
