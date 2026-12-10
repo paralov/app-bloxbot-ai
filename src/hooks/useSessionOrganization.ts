@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
 
 import { type AppConfig, loadConfig, patchConfig } from "@/lib/config";
 import { qk } from "@/lib/queryKeys";
@@ -14,97 +14,112 @@ function newFolderId(): string {
 
 /**
  * Pins and folders live in the app configuration rather than in OpenCode's session store, so they
- * stay put across engine versions. The sidebar is the only writer, so its local state is the
- * source of truth once the saved values have been read.
+ * stay put across engine versions. The configuration cache is the source of truth: a change is
+ * written to it before disk, which keeps the sidebar from reading stale organization back after it
+ * remounts. Nothing is written until the saved configuration has loaded, so an early click can't
+ * replace it with empty lists.
  */
 export function useSessionOrganization() {
+  const queryClient = useQueryClient();
   const { data: config } = useQuery<AppConfig>({
     queryKey: qk.config,
     queryFn: loadConfig,
   });
 
-  const [pinnedSessions, setPinnedSessions] = useState<string[]>([]);
-  const [folders, setFolders] = useState<SessionFolder[]>([]);
-  const [assignments, setAssignments] = useState<Record<string, string>>({});
-  const hydratedRef = useRef(false);
+  const update = useCallback(
+    (change: (current: AppConfig) => Partial<AppConfig>): Partial<AppConfig> | null => {
+      const current = queryClient.getQueryData<AppConfig>(qk.config);
+      if (!current) return null;
+      const patch = change(current);
+      queryClient.setQueryData<AppConfig>(qk.config, { ...current, ...patch });
+      patchConfig(patch).catch(() => {});
+      return patch;
+    },
+    [queryClient],
+  );
 
-  useEffect(() => {
-    if (!config || hydratedRef.current) return;
-    hydratedRef.current = true;
-    setPinnedSessions([...(config.pinnedSessions ?? [])]);
-    setFolders([...(config.sessionFolders ?? [])]);
-    setAssignments({ ...(config.sessionFolderAssignments ?? {}) });
-  }, [config]);
-
-  const togglePinned = useCallback((sessionID: string) => {
-    setPinnedSessions((current) => {
-      const next = current.includes(sessionID)
-        ? current.filter((id) => id !== sessionID)
-        : [sessionID, ...current];
-      patchConfig({ pinnedSessions: next }).catch(() => {});
-      return next;
-    });
-  }, []);
-
-  const createFolder = useCallback((name: string, sessionID?: string): string => {
-    const folder: SessionFolder = { id: newFolderId(), name: name.trim() || "New folder" };
-    setFolders((current) => {
-      const next = [...current, folder];
-      patchConfig({ sessionFolders: next }).catch(() => {});
-      return next;
-    });
-    if (sessionID) {
-      setAssignments((current) => {
-        const next = { ...current, [sessionID]: folder.id };
-        patchConfig({ sessionFolderAssignments: next }).catch(() => {});
-        return next;
+  const togglePinned = useCallback(
+    (sessionID: string) => {
+      update((current) => {
+        const pinned = current.pinnedSessions ?? [];
+        return {
+          pinnedSessions: pinned.includes(sessionID)
+            ? pinned.filter((id) => id !== sessionID)
+            : [sessionID, ...pinned],
+        };
       });
-    }
-    return folder.id;
-  }, []);
+    },
+    [update],
+  );
 
-  const renameFolder = useCallback((folderID: string, name: string) => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    setFolders((current) => {
-      const next = current.map((folder) =>
-        folder.id === folderID ? { ...folder, name: trimmed } : folder,
-      );
-      patchConfig({ sessionFolders: next }).catch(() => {});
-      return next;
-    });
-  }, []);
+  const createFolder = useCallback(
+    (name: string, sessionID?: string): string => {
+      const folder: SessionFolder = { id: newFolderId(), name: name.trim() || "New folder" };
+      const patch = update((current) => ({
+        sessionFolders: [...(current.sessionFolders ?? []), folder],
+        ...(sessionID
+          ? {
+              sessionFolderAssignments: {
+                ...(current.sessionFolderAssignments ?? {}),
+                [sessionID]: folder.id,
+              },
+            }
+          : {}),
+      }));
+      // Without a saved configuration there is nowhere to put the folder yet.
+      return patch ? folder.id : "";
+    },
+    [update],
+  );
 
-  const deleteFolder = useCallback((folderID: string) => {
-    setFolders((current) => {
-      const next = current.filter((folder) => folder.id !== folderID);
-      patchConfig({ sessionFolders: next }).catch(() => {});
-      return next;
-    });
-    setAssignments((current) => {
-      const next = { ...current };
-      for (const [sessionID, assigned] of Object.entries(next)) {
-        if (assigned === folderID) delete next[sessionID];
-      }
-      patchConfig({ sessionFolderAssignments: next }).catch(() => {});
-      return next;
-    });
-  }, []);
+  const renameFolder = useCallback(
+    (folderID: string, name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      update((current) => ({
+        sessionFolders: (current.sessionFolders ?? []).map((folder) =>
+          folder.id === folderID ? { ...folder, name: trimmed } : folder,
+        ),
+      }));
+    },
+    [update],
+  );
 
-  const moveToFolder = useCallback((sessionID: string, folderID: string | null) => {
-    setAssignments((current) => {
-      const next = { ...current };
-      if (folderID) next[sessionID] = folderID;
-      else delete next[sessionID];
-      patchConfig({ sessionFolderAssignments: next }).catch(() => {});
-      return next;
-    });
-  }, []);
+  const deleteFolder = useCallback(
+    (folderID: string) => {
+      update((current) => {
+        const assignments = { ...(current.sessionFolderAssignments ?? {}) };
+        for (const [sessionID, assigned] of Object.entries(assignments)) {
+          if (assigned === folderID) delete assignments[sessionID];
+        }
+        return {
+          sessionFolders: (current.sessionFolders ?? []).filter(
+            (folder) => folder.id !== folderID,
+          ),
+          sessionFolderAssignments: assignments,
+        };
+      });
+    },
+    [update],
+  );
+
+  const moveToFolder = useCallback(
+    (sessionID: string, folderID: string | null) => {
+      update((current) => {
+        const assignments = { ...(current.sessionFolderAssignments ?? {}) };
+        if (folderID) assignments[sessionID] = folderID;
+        else delete assignments[sessionID];
+        return { sessionFolderAssignments: assignments };
+      });
+    },
+    [update],
+  );
 
   return {
-    pinnedSessions,
-    folders,
-    assignments,
+    pinnedSessions: config?.pinnedSessions ?? [],
+    folders: config?.sessionFolders ?? [],
+    assignments: config?.sessionFolderAssignments ?? {},
+    ready: config !== undefined,
     togglePinned,
     createFolder,
     renameFolder,

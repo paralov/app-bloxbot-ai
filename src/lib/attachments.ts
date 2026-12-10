@@ -311,11 +311,15 @@ export async function prepareAttachment(file: File, id: string): Promise<Attachm
     dataUrl = await readAsDataUrl(file);
   }
 
+  // An extracted document travels as plain text, so its name has to say so. Keeping "report.docx"
+  // would make a download of the text look like a Word file it isn't.
+  const filename = description.extractDocument ? `${file.name}.txt` : file.name;
+
   return {
     id,
     kind: description.kind,
     mime,
-    filename: file.name,
+    filename,
     dataUrl,
     size: file.size,
     originalMime: file.type || undefined,
@@ -390,18 +394,68 @@ function slideNumber(name: string): number {
   return Number(/(\d+)\.xml$/.exec(name)?.[1] ?? 0);
 }
 
-function pptxText(entries: Map<string, Uint8Array>): string {
-  const slides = [...entries.keys()]
+const RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/** The `r:id` that ties a part to its relationship, whichever way the parser exposes it. */
+function relationshipId(element: Element): string {
+  return element.getAttribute("r:id") || element.getAttributeNS(RELATIONSHIP_NS, "id") || "";
+}
+
+function relationships(entries: Map<string, Uint8Array>, path: string): Map<string, string> {
+  const xml = readZipText(entries, path);
+  const targets = new Map<string, string>();
+  if (!xml) return targets;
+  try {
+    for (const relationship of elements(parseXml(xml), "Relationship")) {
+      const id = relationship.getAttribute("Id");
+      const target = relationship.getAttribute("Target");
+      if (id && target) targets.set(id, target);
+    }
+  } catch {
+    return targets;
+  }
+  return targets;
+}
+
+/** A relationship target is relative to its part, unless it starts at the package root. */
+function resolvePartPath(baseFile: string, target: string): string {
+  return target.startsWith("/")
+    ? decodePath(target.slice(1))
+    : decodePath(joinPath(baseFile, target));
+}
+
+/** The slide parts in the order the deck shows them, taken from presentation.xml. */
+function pptxSlides(entries: Map<string, Uint8Array>): string[] {
+  const presentation = readZipText(entries, "ppt/presentation.xml");
+  const targets = relationships(entries, "ppt/_rels/presentation.xml.rels");
+  if (presentation && targets.size > 0) {
+    try {
+      const ordered = elements(parseXml(presentation), "sldId")
+        .map((slide) => targets.get(relationshipId(slide)))
+        .filter((target): target is string => Boolean(target))
+        .map((target) => resolvePartPath("ppt/presentation.xml", target))
+        .filter((path) => entries.has(path));
+      if (ordered.length > 0) return ordered;
+    } catch {
+      // An unreadable presentation still has slide parts worth reading in file order.
+    }
+  }
+  return [...entries.keys()]
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
     .sort((left, right) => slideNumber(left) - slideNumber(right));
+}
+
+function pptxText(entries: Map<string, Uint8Array>): string {
+  const slides = pptxSlides(entries);
   if (slides.length === 0) throw new AttachmentError("That PPTX has no readable slides");
 
   return slides
     .map((name, index) => {
       const xml = readZipText(entries, name) ?? "";
-      const paragraphs = elements(parseXml(xml), "p").map(textOf).filter(Boolean);
+      const document = parseXml(xml);
+      const paragraphs = elements(document, "p").map(textOf).filter(Boolean);
       const text =
-        paragraphs.length > 0 ? paragraphs.join("\n") : textOf(parseXml(xml).documentElement);
+        paragraphs.length > 0 ? paragraphs.join("\n") : textOf(document.documentElement);
       return `--- Slide ${index + 1} ---\n${text}`;
     })
     .join("\n\n");
@@ -413,10 +467,40 @@ function sharedStrings(entries: Map<string, Uint8Array>): string[] {
   return elements(parseXml(xml), "si").map((item) => textOf(item));
 }
 
-function sheetNames(entries: Map<string, Uint8Array>): string[] {
+interface WorkbookSheet {
+  name: string;
+  path: string;
+}
+
+/** Workbook sheets in tab order, with the part each name actually points at. */
+function workbookSheets(entries: Map<string, Uint8Array>): WorkbookSheet[] {
   const xml = readZipText(entries, "xl/workbook.xml");
   if (!xml) return [];
-  return elements(parseXml(xml), "sheet").map((sheet) => sheet.getAttribute("name") ?? "");
+  let document: Document;
+  try {
+    document = parseXml(xml);
+  } catch {
+    return [];
+  }
+  const targets = relationships(entries, "xl/_rels/workbook.xml.rels");
+  const sheets: WorkbookSheet[] = [];
+  for (const sheet of elements(document, "sheet")) {
+    const target = targets.get(relationshipId(sheet));
+    if (!target) continue;
+    const path = resolvePartPath("xl/workbook.xml", target);
+    if (entries.has(path)) sheets.push({ name: sheet.getAttribute("name") ?? "", path });
+  }
+  return sheets;
+}
+
+function columnIndex(reference: string | null): number {
+  const letters = /^([A-Za-z]+)/.exec(reference ?? "")?.[1];
+  if (!letters) return -1;
+  let index = 0;
+  for (const letter of letters.toUpperCase()) {
+    index = index * 26 + (letter.charCodeAt(0) - 64);
+  }
+  return index - 1;
 }
 
 function cellValue(cell: Element, shared: string[]): string {
@@ -434,15 +518,19 @@ function cellValue(cell: Element, shared: string[]): string {
 
 function xlsxText(entries: Map<string, Uint8Array>): string {
   const shared = sharedStrings(entries);
-  const names = sheetNames(entries);
-  const sheets = [...entries.keys()]
-    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name))
-    .sort((left, right) => slideNumber(left) - slideNumber(right));
+  const declared = workbookSheets(entries);
+  const sheets: WorkbookSheet[] =
+    declared.length > 0
+      ? declared
+      : [...entries.keys()]
+          .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name))
+          .sort((left, right) => slideNumber(left) - slideNumber(right))
+          .map((path) => ({ name: "", path }));
   if (sheets.length === 0) throw new AttachmentError("That XLSX has no readable sheets");
 
   return sheets
-    .map((name, sheetIndex) => {
-      const document = parseXml(readZipText(entries, name) ?? "");
+    .map((sheet, sheetIndex) => {
+      const document = parseXml(readZipText(entries, sheet.path) ?? "");
       const lines: string[] = [];
       let truncated = false;
 
@@ -451,14 +539,25 @@ function xlsxText(entries: Map<string, Uint8Array>): string {
           truncated = true;
           break;
         }
-        const cells = Array.from(row.children).filter((child) => child.localName === "c");
-        const values = cells.slice(0, MAX_COLUMNS).map((cell) => cellValue(cell, shared));
+        const values: string[] = [];
+        for (const cell of Array.from(row.children).filter((child) => child.localName === "c")) {
+          const column = columnIndex(cell.getAttribute("r"));
+          if (column >= MAX_COLUMNS) break;
+          if (column >= 0) {
+            // Blank cells are often left out of the XML, so the reference decides the column.
+            while (values.length < column) values.push("");
+            values[column] = cellValue(cell, shared);
+          } else {
+            if (values.length >= MAX_COLUMNS) break;
+            values.push(cellValue(cell, shared));
+          }
+        }
         const line = values.join("\t").replace(/\t+$/, "");
         if (line.trim()) lines.push(line);
       }
 
-      const title = names[sheetIndex]
-        ? `--- Sheet: ${names[sheetIndex]} ---`
+      const title = sheet.name
+        ? `--- Sheet: ${sheet.name} ---`
         : `--- Sheet ${sheetIndex + 1} ---`;
       return `${title}\n${lines.join("\n")}${truncated ? "\n[More rows were left out.]" : ""}`;
     })
@@ -598,11 +697,47 @@ function epubText(entries: Map<string, Uint8Array>): string {
   return texts.join("\n\n");
 }
 
+/** Skips the fallback text that follows a `\uN` escape, as `\ucN` (one by default) specifies. */
+function skipRtfFallback(source: string, start: number, count: number): number {
+  let index = start;
+  let remaining = count;
+  while (remaining > 0 && index < source.length) {
+    const character = source[index];
+    if (character === "\\") {
+      const next = source[index + 1];
+      if (next === "'") {
+        index += 4;
+      } else if (next === "u") {
+        let end = index + 2;
+        if (source[end] === "-") end += 1;
+        while (end < source.length && /\d/.test(source[end])) end += 1;
+        if (source[end] === " ") end += 1;
+        index = end;
+      } else if (next && /[a-zA-Z]/.test(next)) {
+        let end = index + 1;
+        while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
+        while (end < source.length && /[-\d]/.test(source[end])) end += 1;
+        if (source[end] === " ") end += 1;
+        index = end;
+      } else {
+        index += 2;
+      }
+    } else {
+      index += 1;
+    }
+    remaining -= 1;
+  }
+  return index;
+}
+
 function rtfText(source: string): string {
   let output = "";
   let index = 0;
   const skipped: boolean[] = [];
   let skip = false;
+  /** How many fallback characters follow a `\uN`; `\ucN` changes it for the current group. */
+  let fallbackLength = 1;
+  const fallbackLengths: number[] = [];
   const skipDestinations = new Set([
     "fonttbl",
     "colortbl",
@@ -633,9 +768,11 @@ function rtfText(source: string): string {
     const character = source[index];
     if (character === "{") {
       skipped.push(skip);
+      fallbackLengths.push(fallbackLength);
       index += 1;
     } else if (character === "}") {
       skip = skipped.pop() ?? false;
+      fallbackLength = fallbackLengths.pop() ?? 1;
       index += 1;
     } else if (character === "\\") {
       const next = source[index + 1];
@@ -645,7 +782,7 @@ function rtfText(source: string): string {
           output += String.fromCharCode(Number.parseInt(hex, 16));
         }
         index += 4;
-      } else if (next === "u") {
+      } else if (next === "u" && !/[a-zA-Z]/.test(source[index + 2] ?? "")) {
         let end = index + 2;
         if (source[end] === "-") end += 1;
         while (end < source.length && /\d/.test(source[end])) end += 1;
@@ -654,7 +791,8 @@ function rtfText(source: string): string {
           output += String.fromCharCode(code < 0 ? code + 65536 : code);
         }
         if (source[end] === " ") end += 1;
-        index = end;
+        // The writer also leaves an ANSI rendition of the character for old readers.
+        index = skipRtfFallback(source, end, fallbackLength);
       } else if (next === "*") {
         skip = true;
         index += 2;
@@ -671,7 +809,12 @@ function rtfText(source: string): string {
         let end = index + 1;
         while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
         const word = source.slice(index + 1, end);
+        const parameterStart = end;
+        while (end < source.length && /[-\d]/.test(source[end])) end += 1;
+        const parameter =
+          end > parameterStart ? Number(source.slice(parameterStart, end)) : undefined;
         if (skipDestinations.has(word)) skip = true;
+        if (word === "uc") fallbackLength = Math.max(0, parameter ?? 1);
         if (!skip) {
           if (word === "par" || word === "line") output += "\n";
           else if (word === "tab") output += "\t";
@@ -679,7 +822,6 @@ function rtfText(source: string): string {
           else if (word === "endash") output += "\u2013";
           else if (word === "bullet") output += "\u2022";
         }
-        while (end < source.length && /[-\d]/.test(source[end])) end += 1;
         if (source[end] === " ") end += 1;
         index = end;
       } else {

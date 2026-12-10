@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ChatInput, { savedDrafts, takeKeptDrafts } from "@/components/ChatInput";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
+import type { Attachment } from "@/lib/attachments";
 import { desktop } from "@/lib/desktop";
 import { type ExplorerTreeUpdate, OBJECT_DRAG_NAME_TYPE, OBJECT_DRAG_TYPE } from "@/lib/explorer";
 import type { Session, SessionStatus } from "@/lib/opencode/types";
@@ -35,6 +36,25 @@ vi.mock("@/providers/StudioTargetProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/providers/StudioTargetProvider")>()),
   useStudioTargetOptional: () => studio,
 }));
+
+// Slow document and video work stays controllable, so a test can act while it is in flight.
+const attachments = vi.hoisted(() => ({
+  prepareAttachment: vi.fn(),
+  prepareOutgoingFiles: vi.fn(),
+}));
+vi.mock("@/lib/attachments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/attachments")>();
+  const useMock = <A extends unknown[], R>(mock: ReturnType<typeof vi.fn>, fallback: (...a: A) => R) =>
+    (...args: A): R => {
+      const implementation = mock.getMockImplementation();
+      return implementation ? (mock(...args) as R) : fallback(...args);
+    };
+  return {
+    ...actual,
+    prepareAttachment: useMock(attachments.prepareAttachment, actual.prepareAttachment),
+    prepareOutgoingFiles: useMock(attachments.prepareOutgoingFiles, actual.prepareOutgoingFiles),
+  };
+});
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -85,6 +105,7 @@ function createClient(overrides: Record<string, unknown> = {}) {
       auth: vi.fn().mockResolvedValue({ data: undefined }),
     },
     auth: { set: vi.fn(), remove: vi.fn() },
+    location: { reload: vi.fn().mockResolvedValue({}) },
     question: { list: vi.fn().mockResolvedValue({ data: [] }), reply: vi.fn(), reject: vi.fn() },
     permission: { list: vi.fn().mockResolvedValue({ data: [] }), reply: vi.fn() },
     event: { subscribe: vi.fn().mockResolvedValue({ stream: null }) },
@@ -100,7 +121,7 @@ function createQueryClient() {
   });
 }
 
-function seedState(qc: QueryClient, session: Session) {
+function seedState(qc: QueryClient, session: Session, config: Record<string, unknown> = {}) {
   qc.setQueryData(qk.sessions, [session]);
   qc.setQueryData(qk.statuses, {});
   qc.setQueryData(qk.providers, {
@@ -121,11 +142,18 @@ function seedState(qc: QueryClient, session: Session) {
     theme: "system",
     detailedAnalytics: "disabled",
     analyticsNoticeVersion: 2,
+    ...config,
   });
   qc.setQueryData<MessagesCache>(qk.messages(session.id), { messageIds: [], messagesById: {} });
   qc.setQueryData(qk.todos(session.id), []);
   qc.setQueryData(qk.questions(session.id), null);
   qc.setQueryData(qk.permissions(session.id), null);
+}
+
+function fileInput(): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  if (!input) throw new Error("No file input was rendered");
+  return input;
 }
 
 /**
@@ -138,19 +166,21 @@ function TestChatInput({
   sessionId = "s1",
   clientStatus = "ready",
   onOpenSettings,
+  config,
 }: {
   onOpenSettings?: () => void;
   client: ReturnType<typeof createClient>;
   queryClient: QueryClient;
   sessionId?: string;
   clientStatus?: string;
+  config?: Record<string, unknown>;
 }) {
   const activeSessionIdRef = useRef<string | null>(sessionId);
   useEffect(() => {
     activeSessionIdRef.current = sessionId;
   }, [sessionId]);
   const session = makeSession(sessionId, "Test Session");
-  seedState(queryClient, session);
+  seedState(queryClient, session, config);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -218,6 +248,9 @@ function ReferenceButton() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  attachments.prepareAttachment.mockReset();
+  attachments.prepareOutgoingFiles.mockReset();
+  savedDrafts.clear();
   studio.selected = null;
 });
 
@@ -751,5 +784,144 @@ describe("ChatInput", () => {
       }),
       { throwOnError: true },
     );
+  });
+
+  it("keeps text typed while attachments are being prepared", async () => {
+    const client = createClient();
+    const qc = createQueryClient();
+    render(<TestChatInput client={client} queryClient={qc} />);
+    const textarea = (await screen.findByRole("textbox", {
+      name: "Message",
+    })) as HTMLTextAreaElement;
+
+    await act(async () => {
+      fireEvent.change(fileInput(), {
+        target: { files: [new File(["image contents"], "reference.png", { type: "image/png" })] },
+      });
+    });
+    await screen.findByText("reference.png");
+
+    let release: () => void = () => {};
+    attachments.prepareOutgoingFiles.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    await act(async () => {
+      fireEvent.input(textarea, { target: { textContent: "First message" } });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Send"));
+      await Promise.resolve();
+    });
+    expect(textarea).not.toHaveTextContent("First message");
+
+    await act(async () => {
+      fireEvent.input(textarea, { target: { textContent: "Second message" } });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(client.session.promptAsync).toHaveBeenCalledOnce());
+    expect(client.session.promptAsync.mock.calls[0][0].parts[0].text).toBe("First message");
+    expect(textarea).toHaveTextContent("Second message");
+  });
+
+  it("keeps a slow file with the chat it was chosen in", async () => {
+    const client = createClient();
+    const qc = createQueryClient();
+    const view = render(<TestChatInput client={client} queryClient={qc} sessionId="s1" />);
+
+    let finish: (attachment: Attachment) => void = () => {};
+    attachments.prepareAttachment.mockImplementation(
+      () =>
+        new Promise<Attachment>((resolve) => {
+          finish = resolve;
+        }),
+    );
+
+    await act(async () => {
+      fireEvent.change(fileInput(), {
+        target: { files: [new File(["image contents"], "reference.png", { type: "image/png" })] },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(attachments.prepareAttachment).toHaveBeenCalledOnce());
+
+    await act(async () => {
+      view.rerender(
+        <TestChatInput client={client} queryClient={qc} sessionId="s2" />,
+      );
+    });
+
+    await act(async () => {
+      finish({
+        id: "file-1",
+        kind: "image",
+        mime: "image/png",
+        filename: "reference.png",
+        dataUrl: "data:image/png;base64,AAAA",
+        size: 14,
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("reference.png")).not.toBeInTheDocument();
+    expect(savedDrafts.get("s1")?.attachments.map((attachment) => attachment.filename)).toContain(
+      "reference.png",
+    );
+  });
+
+  it("keeps a file that finishes after an overlapping pick in the same batch order", async () => {
+    const client = createClient();
+    const qc = createQueryClient();
+    render(<TestChatInput client={client} queryClient={qc} />);
+
+    const waiting: Array<(attachment: Attachment) => void> = [];
+    attachments.prepareAttachment.mockImplementation(
+      () =>
+        new Promise<Attachment>((resolve) => {
+          waiting.push(resolve);
+        }),
+    );
+    const attachment = (id: string, filename: string): Attachment => ({
+      id,
+      kind: "image",
+      mime: "image/png",
+      filename,
+      dataUrl: "data:image/png;base64,AAAA",
+      size: 14,
+    });
+
+    await act(async () => {
+      fireEvent.change(fileInput(), {
+        target: { files: [new File(["one"], "one.png", { type: "image/png" })] },
+      });
+      fireEvent.change(fileInput(), {
+        target: { files: [new File(["two"], "two.png", { type: "image/png" })] },
+      });
+      await Promise.resolve();
+    });
+    // The second pick waits for the first, so both validate against the same list.
+    await waitFor(() => expect(attachments.prepareAttachment).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      waiting[0](attachment("a", "one.png"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(attachments.prepareAttachment).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      waiting[1](attachment("b", "two.png"));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText("one.png")).toBeInTheDocument();
+    expect(await screen.findByText("two.png")).toBeInTheDocument();
   });
 });

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import type { SerializedEditorState } from "lexical";
 import { FileText, Paperclip, Play, Plus } from "lucide-react";
 import posthog from "posthog-js/dist/module.full.no-external.js";
@@ -37,12 +38,15 @@ import {
   prepareAttachment,
   prepareOutgoingFiles,
 } from "@/lib/attachments";
+import { desktop } from "@/lib/desktop";
 import { EXPLORER_WAIT_NOTICES, OBJECT_DRAG_NAME_TYPE, OBJECT_DRAG_TYPE } from "@/lib/explorer";
 import { notify } from "@/lib/notifications";
-import { needsStudio } from "@/lib/promptSuggestions";
+import { CLIENT_COMMANDS, needsStudio, parseSlashCommand } from "@/lib/promptSuggestions";
+import { qk } from "@/lib/queryKeys";
 import { splitModelKey } from "@/lib/splitModelKey";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
+import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
 import { usePreferences } from "@/providers/PreferencesProvider";
 import { useStudioTargetOptional } from "@/providers/StudioTargetProvider";
 import type { ModelInfo } from "@/types";
@@ -348,6 +352,21 @@ function keepDrafts() {
   }
 }
 
+/** Work that finished after its chat closed waits there as a draft instead of landing elsewhere. */
+function keepDraft(sessionID: string | null, text: string, attachments: Attachment[]) {
+  if (!sessionID) return;
+  const draft = savedDrafts.get(sessionID);
+  const known = new Set((draft?.attachments ?? []).map((attachment) => attachment.id));
+  savedDrafts.set(sessionID, {
+    text: draft?.text || text,
+    attachments: [
+      ...(draft?.attachments ?? []),
+      ...attachments.filter((attachment) => !known.has(attachment.id)),
+    ].slice(0, MAX_ATTACHMENTS),
+    editorState: draft?.editorState,
+  });
+}
+
 window.addEventListener("beforeunload", keepDrafts);
 
 function ChatInput({
@@ -401,6 +420,9 @@ function ChatInput({
     (showUnoRouterCatalog && modelPickerMode === "unorouter") ||
       selectedProviderId === UNOROUTER_PROVIDER_ID,
   );
+  const queryClient = useQueryClient();
+  const { client } = useOpenCodeClient();
+  const [retryingUnoRouter, setRetryingUnoRouter] = useState(false);
   const selectedModelInfo = selectedModelId
     ? allModels.find(
         (model) => model.providerId === selectedProviderId && model.id === selectedModelId,
@@ -581,8 +603,10 @@ function ChatInput({
     };
   }, []);
 
-  const addFiles = useCallback(
+  const addQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const addFilesNow = useCallback(
     async (files: FileList | File[]) => {
+      // Validate here, not before the queue, so a second pick sees the first pick's attachments.
       const current = attachmentsRef.current;
       const room = MAX_ATTACHMENTS - current.length;
       if (room <= 0) {
@@ -623,6 +647,7 @@ function ChatInput({
       }
       if (accepted.length === 0) return;
 
+      const sessionAtAdd = activeSessionIdRef.current;
       const results = await Promise.allSettled(
         accepted.map((file) => prepareAttachment(file, `file-${++attachmentCounter}`)),
       );
@@ -638,15 +663,40 @@ function ChatInput({
         }
       }
       if (succeeded.length === 0) return;
-      setAttachments((previous) => {
-        const known = new Set(previous.map((attachment) => attachment.id));
-        return [...previous, ...succeeded.filter((attachment) => !known.has(attachment.id))].slice(
-          0,
-          MAX_ATTACHMENTS,
+      // A slow document can outlive the chat it was chosen in; it belongs to that chat's draft.
+      if (activeSessionIdRef.current !== sessionAtAdd) {
+        keepDraft(sessionAtAdd, "", succeeded);
+        return;
+      }
+
+      const latest = attachmentsRef.current;
+      const known = new Set(latest.map((attachment) => attachment.id));
+      const fresh = succeeded.filter((attachment) => !known.has(attachment.id));
+      const roomNow = Math.max(0, MAX_ATTACHMENTS - latest.length);
+      const added = fresh.slice(0, roomNow);
+      if (fresh.length > added.length) {
+        notify.error(
+          `Only ${roomNow} more attachment${roomNow === 1 ? "" : "s"} allowed`,
+          { description: "The rest of those files weren't added." },
         );
+        triggerRejectShake();
+      }
+      if (added.length === 0) return;
+      setAttachments((previous) => {
+        const currentIds = new Set(previous.map((attachment) => attachment.id));
+        return [...previous, ...added.filter((attachment) => !currentIds.has(attachment.id))];
       });
     },
     [triggerRejectShake],
+  );
+  const addFiles = useCallback(
+    (files: FileList | File[]) => {
+      // One batch at a time, so overlapping picks share the same count and byte budget.
+      const adding = addQueueRef.current.then(() => addFilesNow(files));
+      addQueueRef.current = adding.catch(() => undefined);
+      return adding;
+    },
+    [addFilesNow],
   );
 
   const removeAttachment = useCallback((id: string) => {
@@ -768,7 +818,9 @@ function ChatInput({
   }, [allModels, connectedProviders, hiddenModels, modelSearch, unoRouterConnected]);
 
   const unoRouterModels = useMemo(() => {
-    const models = unoRouterCatalog.data?.models ?? [];
+    const models = (unoRouterCatalog.data?.models ?? []).filter(
+      (model) => !hiddenModels.has(`${UNOROUTER_PROVIDER_ID}/${model.id}`),
+    );
     const query = modelSearch.toLowerCase().trim();
     if (!query) return models;
     return models.filter((model) =>
@@ -776,7 +828,21 @@ function ChatInput({
         .toLowerCase()
         .includes(query),
     );
-  }, [modelSearch, unoRouterCatalog.data]);
+  }, [modelSearch, unoRouterCatalog.data, hiddenModels]);
+
+  /** Puts a message that didn't send back where the person can try again. */
+  function restoreSubmitted(text: string, list: Attachment[]) {
+    if (text) promptEditorRef.current?.insertText(text);
+    if (list.length > 0) {
+      setAttachments((current) => {
+        const currentIds = new Set(current.map((attachment) => attachment.id));
+        return [...list.filter((attachment) => !currentIds.has(attachment.id)), ...current].slice(
+          0,
+          MAX_ATTACHMENTS,
+        );
+      });
+    }
+  }
 
   async function handleSubmit() {
     if (preparingRef.current) return;
@@ -792,8 +858,21 @@ function ChatInput({
     const submittedText = editorText;
     const submittedAttachments = attachments;
     const sessionAtSubmit = activeSessionId;
-    let files: OutgoingFile[] | undefined;
+    const parsed = parseSlashCommand(trimmed);
+    const runsAsCommand =
+      parsed !== null &&
+      (CLIENT_COMMANDS.some((command) => command.name === parsed.name) ||
+        commands.some((command) => command.name === parsed.name));
+    // Commands still run while a reply streams; an ordinary message waits in the box.
+    if (isBusy && !runsAsCommand) return;
 
+    // The snapshot leaves the box before anything asynchronous, so text and files added while a
+    // video is sampled belong to the next message instead of being cleared with this one.
+    promptEditorRef.current?.clear();
+    setText("");
+    setAttachments([]);
+
+    let files: OutgoingFile[] | undefined;
     if (submittedAttachments.length > 0) {
       preparingRef.current = true;
       try {
@@ -810,11 +889,20 @@ function ChatInput({
         notify.error("Couldn't prepare the attachments", {
           description: error instanceof Error ? error.message : undefined,
         });
+        if (activeSessionIdRef.current === sessionAtSubmit) {
+          restoreSubmitted(submittedText, submittedAttachments);
+        } else {
+          keepDraft(sessionAtSubmit, submittedText, submittedAttachments);
+        }
         return;
       } finally {
         preparingRef.current = false;
       }
-      if (activeSessionIdRef.current !== sessionAtSubmit) return;
+      if (activeSessionIdRef.current !== sessionAtSubmit) {
+        // It was meant for the chat that is no longer open, so wait for it there.
+        keepDraft(sessionAtSubmit, submittedText, submittedAttachments);
+        return;
+      }
     }
 
     const ranCommand = runCommand(trimmed, {
@@ -822,29 +910,27 @@ function ChatInput({
       system: studioTargetReference,
       onFailed: (error) => {
         notify.error("Command failed", { description: error.message });
-        if (activeSessionIdRef.current !== activeSessionId) return;
-        promptEditorRef.current?.insertText(submittedText);
-        setAttachments(submittedAttachments);
+        if (activeSessionIdRef.current !== sessionAtSubmit) {
+          keepDraft(sessionAtSubmit, submittedText, submittedAttachments);
+          return;
+        }
+        restoreSubmitted(submittedText, submittedAttachments);
       },
     });
-    if (ranCommand) {
-      setText("");
-      setAttachments([]);
-      promptEditorRef.current?.clear();
+    if (ranCommand) return;
+    if (isBusy) {
+      // The chat started working while the attachments were being prepared.
+      restoreSubmitted(submittedText, submittedAttachments);
       return;
     }
-    if (isBusy) return;
     // Only a message that goes to the agent uses a Studio. Commands like /model and /new run here,
     // and a message typed while the chat is busy isn't sent.
     if (needsStudio(trimmed)) studioTarget?.noteRouted?.();
     failedSendRef.current = {
-      sessionId: activeSessionId,
+      sessionId: sessionAtSubmit,
       text: submittedText,
       attachments: submittedAttachments,
     };
-    setText("");
-    setAttachments([]);
-    promptEditorRef.current?.clear();
     void sendMessage
       .mutateAsync({ text: trimmed || " ", files, studioTargetReference })
       .catch(() => undefined);
@@ -871,6 +957,25 @@ function ChatInput({
     setSelectedModel(`${UNOROUTER_PROVIDER_ID}/${model.id}`);
     setShowModelPicker(false);
     setModelSearch("");
+  }
+
+  /** A retry after the startup catalog failed has to teach OpenCode the models too. */
+  async function retryUnoRouterCatalog() {
+    if (retryingUnoRouter) return;
+    setRetryingUnoRouter(true);
+    try {
+      const result = await unoRouterCatalog.refetch();
+      if (result.isError || !showUnoRouterCatalog || unoRouterProvider) return;
+      await desktop.setUnoRouterModels(true);
+      if (client) await client.location.reload({ throwOnError: true });
+      await queryClient.invalidateQueries({ queryKey: qk.providers });
+    } catch {
+      notify.error("Couldn't apply UnoRouter's models", {
+        description: "Check the connection and try again.",
+      });
+    } finally {
+      setRetryingUnoRouter(false);
+    }
   }
 
   function renderProviderGroup(
@@ -1173,47 +1278,56 @@ function ChatInput({
                             <p>Couldn't read UnoRouter's catalog.</p>
                             <button
                               type="button"
-                              onClick={() => void unoRouterCatalog.refetch()}
-                              className="mt-1.5 rounded-md bg-secondary px-2 py-1 font-medium text-foreground transition-colors hover:bg-accent"
+                              onClick={() => void retryUnoRouterCatalog()}
+                              disabled={retryingUnoRouter}
+                              className="mt-1.5 rounded-md bg-secondary px-2 py-1 font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
                             >
-                              Try again
+                              {retryingUnoRouter ? "Trying…" : "Try again"}
                             </button>
                           </div>
                         )}
                         {!unoRouterCatalog.isPending &&
                           !unoRouterCatalog.isError &&
-                          unoRouterModels.map((model) => (
-                            <MenuItem
-                              key={model.id}
-                              checked={selectedModel === `${UNOROUTER_PROVIDER_ID}/${model.id}`}
-                              disabled={!unoRouterConnected}
-                              description={`${model.vendor} · ${model.free ? "Free" : "Paid"}${
-                                model.context ? ` · ${model.context} context` : ""
-                              }`}
-                              title={[
-                                model.vision ? "Vision" : null,
-                                model.video ? "Video" : null,
-                                model.files ? "Files" : null,
-                                model.tools ? "Tools" : null,
-                                !model.online ? "Offline right now" : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                              onClick={() => handleUnoRouterClick(model)}
-                            >
-                              <span className="truncate">{model.name}</span>
-                              {model.free ? (
-                                <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400">
-                                  Free
-                                </span>
-                              ) : null}
-                              {!model.online ? (
-                                <span className="shrink-0 text-[10px] text-muted-foreground">
-                                  offline
-                                </span>
-                              ) : null}
-                            </MenuItem>
-                          ))}
+                          unoRouterModels.map((model) => {
+                            const fullId = `${UNOROUTER_PROVIDER_ID}/${model.id}`;
+                            const refused = unavailableModels.has(fullId);
+                            return (
+                              <MenuItem
+                                key={model.id}
+                                checked={selectedModel === fullId}
+                                disabled={!unoRouterConnected || refused}
+                                description={
+                                  refused
+                                    ? "Not offered in your region"
+                                    : `${model.vendor} · ${model.free ? "Free" : "Paid"}${
+                                        model.context ? ` · ${model.context} context` : ""
+                                      }`
+                                }
+                                title={[
+                                  model.vision ? "Vision" : null,
+                                  model.video ? "Video" : null,
+                                  model.files ? "Files" : null,
+                                  model.tools ? "Tools" : null,
+                                  !model.online ? "Offline right now" : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                                onClick={() => handleUnoRouterClick(model)}
+                              >
+                                <span className="truncate">{model.name}</span>
+                                {model.free ? (
+                                  <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400">
+                                    Free
+                                  </span>
+                                ) : null}
+                                {!model.online ? (
+                                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                                    offline
+                                  </span>
+                                ) : null}
+                              </MenuItem>
+                            );
+                          })}
                         {!unoRouterCatalog.isPending &&
                           !unoRouterCatalog.isError &&
                           unoRouterModels.length === 0 && (
@@ -1236,11 +1350,13 @@ function ChatInput({
                       {unoRouterConnected ? (
                         <button
                           type="button"
-                          onClick={() => void unoRouterCatalog.refetch()}
-                          disabled={unoRouterCatalog.isFetching}
+                          onClick={() => void retryUnoRouterCatalog()}
+                          disabled={unoRouterCatalog.isFetching || retryingUnoRouter}
                           className="shrink-0 font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
                         >
-                          {unoRouterCatalog.isFetching ? "Refreshing…" : "Refresh"}
+                          {unoRouterCatalog.isFetching || retryingUnoRouter
+                            ? "Refreshing…"
+                            : "Refresh"}
                         </button>
                       ) : onOpenSettings ? (
                         <button

@@ -7,6 +7,7 @@ import {
   describeFile,
   extractDocumentText,
   normalizeAttachment,
+  prepareAttachment,
   prepareOutgoingFiles,
 } from "@/lib/attachments";
 import { readZip, readZipText, ZipError } from "@/lib/zip";
@@ -17,6 +18,8 @@ interface ZipEntryInput {
   name: string;
   data: string | Uint8Array;
   deflated?: boolean;
+  /** The size written in the archive's headers, when it should disagree with the data. */
+  declaredSize?: number;
 }
 
 /** A minimal ZIP, enough for the reader in `zip.ts` (it ignores CRCs). */
@@ -30,6 +33,7 @@ function buildZip(entries: ZipEntryInput[]): Blob {
     const raw = typeof entry.data === "string" ? encoder.encode(entry.data) : entry.data;
     const data = entry.deflated ? new Uint8Array(deflateRawSync(raw)) : raw;
     const method = entry.deflated ? 8 : 0;
+    const declaredSize = entry.declaredSize ?? raw.length;
 
     const local = new Uint8Array(30 + name.length + data.length);
     const localView = new DataView(local.buffer);
@@ -37,7 +41,7 @@ function buildZip(entries: ZipEntryInput[]): Blob {
     localView.setUint16(4, 20, true);
     localView.setUint16(8, method, true);
     localView.setUint32(18, data.length, true);
-    localView.setUint32(22, raw.length, true);
+    localView.setUint32(22, declaredSize, true);
     localView.setUint16(26, name.length, true);
     local.set(name, 30);
     local.set(data, 30 + name.length);
@@ -50,7 +54,7 @@ function buildZip(entries: ZipEntryInput[]): Blob {
     centralView.setUint16(6, 20, true);
     centralView.setUint16(10, method, true);
     centralView.setUint32(20, data.length, true);
-    centralView.setUint32(24, raw.length, true);
+    centralView.setUint32(24, declaredSize, true);
     centralView.setUint16(28, name.length, true);
     centralView.setUint32(42, offset, true);
     central.set(name, 46);
@@ -98,6 +102,19 @@ describe("readZip", () => {
     );
 
     expect(readZipText(entries, "mimetype")).toBe("application/epub+zip");
+  });
+
+  it.skipIf(!hasDecompression)("counts what actually unpacks, not what the archive claims", async () => {
+    // Both entries claim to be empty, so the old aggregate check let both through.
+    const entries = await readZip(
+      buildZip([
+        { name: "first.xml", data: "<doc>first</doc>", deflated: true, declaredSize: 0 },
+        { name: "second.xml", data: "<doc>second</doc>", deflated: true, declaredSize: 0 },
+      ]),
+      { maxEntryBytes: 1_000, maxTotalBytes: 20 },
+    );
+
+    expect([...entries.keys()]).toEqual(["first.xml"]);
   });
 
   it("rejects a file that is not a ZIP archive", async () => {
@@ -169,6 +186,122 @@ describe("extractDocumentText", () => {
 
     expect(text).toContain("Hello");
     expect(text).toContain("World");
+  });
+
+  it("skips the fallback characters after RTF Unicode escapes", async () => {
+    const rtf = makeFile(
+      new Blob(["{\\rtf1\\ansi Caf\\u233? and \\uc2\\u8211xy end}"]),
+      "note.rtf",
+    );
+
+    expect(await extractDocumentText(rtf)).toBe("Café and – end");
+  });
+
+  it("keeps XLSX columns and sheet names where the workbook puts them", async () => {
+    const spreadsheet = makeFile(
+      buildZip([
+        {
+          name: "xl/workbook.xml",
+          data: [
+            "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+            "<sheets>",
+            '<sheet name="Budget" sheetId="1" r:id="rId3"/>',
+            '<sheet name="Notes" sheetId="2" r:id="rId2"/>',
+            "</sheets></workbook>",
+          ].join(""),
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: [
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+            '<Relationship Id="rId2" Target="worksheets/sheet1.xml"/>',
+            '<Relationship Id="rId3" Target="worksheets/sheet2.xml"/>',
+            "</Relationships>",
+          ].join(""),
+        },
+        {
+          name: "xl/sharedStrings.xml",
+          data: "<sst><si><t>Alpha</t></si><si><t>Gamma</t></si></sst>",
+        },
+        {
+          name: "xl/worksheets/sheet1.xml",
+          data: '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row></sheetData></worksheet>',
+        },
+        {
+          name: "xl/worksheets/sheet2.xml",
+          data: '<worksheet><sheetData><row r="1"><c r="B1"><v>42</v></c></row></sheetData></worksheet>',
+        },
+      ]),
+      "budget.xlsx",
+    );
+
+    const text = await extractDocumentText(spreadsheet);
+
+    // The tab order names Budget first even though its part is sheet2.xml.
+    expect(text.indexOf("--- Sheet: Budget ---")).toBeLessThan(
+      text.indexOf("--- Sheet: Notes ---"),
+    );
+    // C1 stays in column C although there is no stored B1.
+    expect(text).toContain("Alpha\t\tGamma");
+  });
+
+  it("reads PPTX slides in presentation order", async () => {
+    const slide = (words: string) =>
+      `<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>${words}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+    const deck = makeFile(
+      buildZip([
+        {
+          name: "ppt/presentation.xml",
+          data: [
+            '<p:presentation xmlns:p="p" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">',
+            "<p:sldIdLst>",
+            '<p:sldId id="256" r:id="rId2"/>',
+            '<p:sldId id="257" r:id="rId1"/>',
+            "</p:sldIdLst></p:presentation>",
+          ].join(""),
+        },
+        {
+          name: "ppt/_rels/presentation.xml.rels",
+          data: [
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+            '<Relationship Id="rId1" Target="slides/slide1.xml"/>',
+            '<Relationship Id="rId2" Target="slides/slide2.xml"/>',
+            "</Relationships>",
+          ].join(""),
+        },
+        { name: "ppt/slides/slide1.xml", data: slide("Shown second") },
+        { name: "ppt/slides/slide2.xml", data: slide("Shown first") },
+      ]),
+      "deck.pptx",
+    );
+
+    const text = await extractDocumentText(deck);
+
+    expect(text.indexOf("Shown first")).toBeLessThan(text.indexOf("Shown second"));
+    expect(text).toContain("--- Slide 1 ---\nShown first");
+    expect(text).toContain("--- Slide 2 ---\nShown second");
+  });
+});
+
+describe("prepareAttachment", () => {
+  it("gives extracted document text a filename that matches it", async () => {
+    const docx = makeFile(
+      buildZip([
+        {
+          name: "word/document.xml",
+          data: "<document><p><r><t>Hello</t></r></p></document>",
+        },
+      ]),
+      "report.docx",
+    );
+
+    const attachment = await prepareAttachment(docx, "a");
+
+    expect(attachment.mime).toBe("text/plain");
+    expect(attachment.filename).toBe("report.docx.txt");
+    expect(attachment.dataUrl).toMatch(/^data:text\/plain;base64,/);
+    const files = await prepareOutgoingFiles([attachment]);
+    expect(files[0]).toMatchObject({ mime: "text/plain", filename: "report.docx.txt" });
   });
 });
 

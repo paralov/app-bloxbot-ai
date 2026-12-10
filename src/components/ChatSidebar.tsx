@@ -112,6 +112,7 @@ const ChatSidebar = memo(function ChatSidebar({
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [folderEditValue, setFolderEditValue] = useState("");
   const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
+  const [dropTargetLoose, setDropTargetLoose] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     session: Session;
     x: number;
@@ -175,6 +176,7 @@ const ChatSidebar = memo(function ChatSidebar({
 
   function handleNewFolder() {
     const id = createFolder("New folder");
+    if (!id) return;
     setCollapsedFolders((current) => {
       const next = new Set(current);
       next.delete(id);
@@ -310,6 +312,28 @@ const ChatSidebar = memo(function ChatSidebar({
     if (pinnedSessions.includes(sessionID)) togglePinned(sessionID);
     moveToFolder(sessionID, folderId);
     expandFolder(folderId);
+  }
+
+  function handleLooseDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setDropTargetLoose(true);
+  }
+
+  function handleLooseDragLeave(event: DragEvent<HTMLDivElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDropTargetLoose(false);
+  }
+
+  function handleLooseDrop(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) return;
+    event.preventDefault();
+    setDropTargetLoose(false);
+    const sessionID = event.dataTransfer.getData(SESSION_DRAG_TYPE);
+    if (!sessionID) return;
+    // Dropping here is how a chat leaves its folder without the context menu.
+    moveToFolder(sessionID, null);
   }
 
   function handleSnooze(sessionID: string) {
@@ -828,12 +852,26 @@ const ChatSidebar = memo(function ChatSidebar({
               <div className="mb-1">{folders.map((folder) => renderFolder(folder))}</div>
             )}
 
-            {sessionsByFolder.loose.length > 0 && (
-              <div>
+            {(sessionsByFolder.loose.length > 0 || folders.length > 0) && (
+              <div
+                onDragOver={handleLooseDragOver}
+                onDragLeave={handleLooseDragLeave}
+                onDrop={handleLooseDrop}
+                className={
+                  dropTargetLoose
+                    ? "rounded-md bg-accent/40 ring-1 ring-inset ring-ring"
+                    : undefined
+                }
+              >
                 {hasGroups && (
                   <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground">Chats</div>
                 )}
                 {sessionsByFolder.loose.map((session) => renderSessionRow(session, nextRowIndex()))}
+                {folders.length > 0 && sessionsByFolder.loose.length === 0 && (
+                  <div className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2 py-1.5 text-center text-[11px] text-muted-foreground">
+                    Drop a chat here to move it out of a folder
+                  </div>
+                )}
               </div>
             )}
 
@@ -1013,6 +1051,7 @@ const ChatSidebar = memo(function ChatSidebar({
                   setContextMenu(null);
                   if (pinnedSessions.includes(session.id)) togglePinned(session.id);
                   const id = createFolder("New folder", session.id);
+                  if (!id) return;
                   setEditingFolderId(id);
                   setFolderEditValue("New folder");
                 }}

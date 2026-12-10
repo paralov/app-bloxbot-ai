@@ -16,6 +16,13 @@ const MAX_ENTRIES = 5_000;
 const MAX_ENTRY_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 
+export interface ZipLimits {
+  /** The most one entry may unpack to. */
+  maxEntryBytes?: number;
+  /** The most every entry together may unpack to. */
+  maxTotalBytes?: number;
+}
+
 const decodeName = new TextDecoder("utf-8");
 
 export class ZipError extends Error {
@@ -34,7 +41,7 @@ function findEndOfDirectory(view: DataView): number {
   return -1;
 }
 
-async function inflate(data: Uint8Array): Promise<Uint8Array> {
+async function inflate(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === "undefined") {
     throw new ZipError("This app can't unpack compressed files");
   }
@@ -51,12 +58,13 @@ async function inflate(data: Uint8Array): Promise<Uint8Array> {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
-    total += value.byteLength;
-    if (total > MAX_ENTRY_BYTES) {
+    // The entry's declared size can be wrong, so the budget is enforced on what actually unpacks.
+    if (total + value.byteLength > maxBytes) {
       await reader.cancel();
       throw new ZipError("That part of the file is too large to open here");
     }
+    chunks.push(value);
+    total += value.byteLength;
   }
   await writing;
 
@@ -81,7 +89,9 @@ function slice(buffer: ArrayBuffer, start: number, length: number): Uint8Array {
  * left out, and unreadable entries are skipped so one bad part can't hide the
  * rest of a document.
  */
-export async function readZip(blob: Blob): Promise<Map<string, Uint8Array>> {
+export async function readZip(blob: Blob, limits: ZipLimits = {}): Promise<Map<string, Uint8Array>> {
+  const maxEntryBytes = limits.maxEntryBytes ?? MAX_ENTRY_BYTES;
+  const maxTotalBytes = limits.maxTotalBytes ?? MAX_TOTAL_BYTES;
   const buffer = await blob.arrayBuffer();
   if (buffer.byteLength < EOCD_SIZE) throw new ZipError("The file is damaged");
   const view = new DataView(buffer);
@@ -118,8 +128,8 @@ export async function readZip(blob: Blob): Promise<Map<string, Uint8Array>> {
     // Encrypted, directory, or beyond a size we can hold: not a part we need.
     if (flags & 0x1) continue;
     if (name.endsWith("/")) continue;
-    if (uncompressedSize > MAX_ENTRY_BYTES) continue;
-    if (totalBytes + uncompressedSize > MAX_TOTAL_BYTES) continue;
+    if (uncompressedSize > maxEntryBytes) continue;
+    if (totalBytes + uncompressedSize > maxTotalBytes) continue;
 
     try {
       if (localOffset + 30 > buffer.byteLength) continue;
@@ -129,17 +139,21 @@ export async function readZip(blob: Blob): Promise<Map<string, Uint8Array>> {
       const dataStart = localOffset + 30 + localNameLength + localExtraLength;
       if (compressedSize > buffer.byteLength - dataStart) continue;
       const compressed = slice(buffer, dataStart, compressedSize);
+      const remaining = maxTotalBytes - totalBytes;
+      if (remaining <= 0) break;
 
       let contents: Uint8Array;
       if (method === 0) {
+        if (compressed.byteLength > Math.min(maxEntryBytes, remaining)) continue;
         contents = compressed.slice();
       } else if (method === 8) {
-        contents = await inflate(compressed);
-        if (contents.byteLength > MAX_ENTRY_BYTES) continue;
+        contents = await inflate(compressed, Math.min(maxEntryBytes, remaining));
       } else {
         continue;
       }
 
+      // The declared sizes are attacker-controlled; count the bytes that actually arrived.
+      if (contents.byteLength > remaining) continue;
       totalBytes += contents.byteLength;
       entries.set(name, contents);
     } catch {

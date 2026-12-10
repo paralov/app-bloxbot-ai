@@ -362,6 +362,46 @@ describe("ChatSidebar", () => {
     expect(within(folder).getByText("Loose chat")).toBeInTheDocument();
   });
 
+  it("moves a chat out of a folder by dragging it to the loose list", async () => {
+    const s1 = makeSession("s1", "Filed chat");
+    const qc = createQueryClient();
+    seedState(qc, {
+      sessions: [s1],
+      config: {
+        sessionFolders: [{ id: "folder-1", name: "Work" }],
+        sessionFolderAssignments: { s1: "folder-1" },
+      },
+    });
+
+    render(<TestSidebar client={createClient()} queryClient={qc} />);
+    const row = (await screen.findByText("Filed chat")).closest('[draggable="true"]');
+    expect(row).not.toBeNull();
+    const folderName = screen.getByTitle("Work");
+    const folder = folderName.closest("div.group")?.parentElement as HTMLElement;
+    expect(within(folder).getByText("Filed chat")).toBeInTheDocument();
+
+    const data = new Map<string, string>();
+    const dataTransfer = {
+      types: [] as string[],
+      effectAllowed: "none",
+      dropEffect: "none",
+      setData: (type: string, value: string) => {
+        data.set(type, value);
+        if (!dataTransfer.types.includes(type)) dataTransfer.types.push(type);
+      },
+      getData: (type: string) => data.get(type) ?? "",
+    };
+
+    fireEvent.dragStart(row as Element, { dataTransfer });
+    const dropZone = screen.getByText("Drop a chat here to move it out of a folder");
+    fireEvent.dragOver(dropZone, { dataTransfer });
+    fireEvent.drop(dropZone, { dataTransfer });
+
+    await waitFor(() => expect(within(folder).queryByText("Filed chat")).not.toBeInTheDocument());
+    expect(qc.getQueryData<{ sessionFolderAssignments: Record<string, string> }>(qk.config))
+      .toMatchObject({ sessionFolderAssignments: {} });
+  });
+
   it("creates a chat inside a folder from its plus button", async () => {
     const created = makeSession("new-session", "New chat");
     const client = createClient({
