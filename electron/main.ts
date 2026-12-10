@@ -45,6 +45,7 @@ import {
   StudioTargetDiscoverySchema,
   StudioTargetSelectionSchema,
 } from "../src/types/studioTarget";
+import type { UnoRouterModel } from "../src/types/unorouter";
 import { handleLastWindowClosed } from "./appLifecycle";
 import { blenderToolsFolder, engineFolder } from "./machineFolders";
 import { createMainErrorReporter } from "./errorReporter";
@@ -57,8 +58,9 @@ import {
   inspectExplorerNode,
   selectStudioTarget,
 } from "./studioQueries";
-import { withBlender, withSystemPrompt } from "./opencodeConfig";
+import { withBlender, withSystemPrompt, withUnoRouterModels } from "./opencodeConfig";
 import { channels } from "./channels";
+import { getUnoRouterCatalog, readUnoRouterKey } from "./services/UnoRouter";
 import { makeOpenCodeLayer, OpenCode } from "./services/OpenCode";
 import { createSystemNotifier, notificationSettingsUrl } from "./systemNotifications";
 import { makeStudioMcpBrokerLayer, StudioMcpBroker } from "./services/StudioMcpBroker";
@@ -155,6 +157,32 @@ const openCodeRuntime = ManagedRuntime.make(
       loadBlenderServer: () =>
         Effect.promise(async () =>
           (await isBlenderInstalled(blenderToolsRoot())) ? blenderMcpServerConfig(blenderToolsRoot()) : null,
+        ),
+      loadUnoRouterModels: () =>
+        loadConfig.pipe(
+          Effect.flatMap(
+            (config): Effect.Effect<ReadonlyArray<UnoRouterModel> | null> =>
+              config.showUnoRouterCatalog
+                ? Effect.tryPromise({
+                    // A cold start shouldn't wait long on UnoRouter; the tab can fetch again later.
+                    try: async () => {
+                      const apiKey = await readUnoRouterKey(openCodeDataDirectory());
+                      const catalog = await getUnoRouterCatalog({ apiKey, timeoutMs: 5_000 });
+                      return catalog.models;
+                    },
+                    catch: (cause) => cause,
+                  }).pipe(
+                    Effect.catchAll((cause) =>
+                      Effect.sync(() => {
+                        // The tab still offers a retry; the engine can start without the catalog.
+                        console.warn("[opencode] Couldn't read UnoRouter's catalog:", cause);
+                        return null;
+                      }),
+                    ),
+                  )
+                : Effect.succeed(null),
+          ),
+          Effect.catchAll(() => Effect.succeed(null)),
         ),
       onStartupProgress: (progress: OpenCodeStartupProgress) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -276,6 +304,10 @@ const StudioKeySchema = Schema.String.pipe(Schema.minLength(1), Schema.maxLength
 const openCodeConfigDirectory = () =>
   join(app.getPath("home"), "BloxBot", ".opencode", "config", "opencode");
 
+// OpenCode keeps credentials under XDG_DATA_HOME/opencode, which is fixed to the workspace.
+const openCodeDataDirectory = () =>
+  join(app.getPath("home"), "BloxBot", ".opencode", "data", "opencode");
+
 const queryStudio = <A>(query: (callTool: CallStudioTool) => Promise<A>) =>
   openCodeRuntime.runPromise(
     Effect.gen(function* () {
@@ -309,6 +341,10 @@ const registerIpcHandlers = Effect.sync(() => {
       home: app.getPath("home"),
     }),
   );
+  ipcMain.handle(channels.getUnoRouterCatalog, async () => {
+    const apiKey = await readUnoRouterKey(openCodeDataDirectory());
+    return getUnoRouterCatalog({ apiKey });
+  });
   ipcMain.handle(channels.readInstructions, () => readInstructions(openCodeConfigDirectory()));
   ipcMain.handle(channels.saveInstructions, (_event, text: unknown) =>
     Schema.decodeUnknownPromise(Schema.String)(text).then((value) =>
@@ -342,6 +378,46 @@ const registerIpcHandlers = Effect.sync(() => {
               catch: (cause) =>
                 new DesktopMainError({ message: "Failed to apply the system prompt", cause }),
             });
+          }),
+        );
+      }),
+    ),
+  );
+  // OpenCode only accepts models it can see in this file, so the catalog is copied in when chosen.
+  ipcMain.handle(channels.setUnoRouterModels, (_event, enabled: unknown) =>
+    runMain(
+      Effect.gen(function* () {
+        const on = yield* Schema.decodeUnknown(Schema.Boolean)(enabled).pipe(
+          Effect.mapError(
+            (cause) => new DesktopMainError({ message: "UnoRouter's setting is invalid", cause }),
+          ),
+        );
+        const models = on
+          ? yield* Effect.tryPromise({
+              try: async () => {
+                const apiKey = await readUnoRouterKey(openCodeDataDirectory());
+                const catalog = await getUnoRouterCatalog({ apiKey });
+                return catalog.models;
+              },
+              catch: (cause) =>
+                new DesktopMainError({
+                  message:
+                    "Couldn't read UnoRouter's models. Check the connection and try again.",
+                  cause,
+                }),
+            })
+          : null;
+        yield* configWrites.withPermits(1)(
+          Effect.tryPromise({
+            try: async () => {
+              const configFile = join(openCodeConfigDirectory(), "opencode.json");
+              await writeFile(
+                configFile,
+                withUnoRouterModels(await readFile(configFile, "utf8"), models),
+              );
+            },
+            catch: (cause) =>
+              new DesktopMainError({ message: "Failed to apply UnoRouter's models", cause }),
           }),
         );
       }),

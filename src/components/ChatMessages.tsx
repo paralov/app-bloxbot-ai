@@ -1097,16 +1097,21 @@ const UserPartsView = memo(
       if (p.type === "file") fileParts.push(p as Extract<Part, { type: "file" }>);
       else if (p.type === "text") textParts.push(p as Extract<Part, { type: "text" }>);
     }
-    const fileUrls = fileParts.map((p) => p.url);
+    const imageParts = fileParts.filter((part) => part.mime.startsWith("image/"));
+    const videoParts = fileParts.filter((part) => part.mime.startsWith("video/"));
+    const documentParts = fileParts.filter(
+      (part) => !part.mime.startsWith("image/") && !part.mime.startsWith("video/"),
+    );
+    const imageUrls = imageParts.map((part) => part.url);
     return (
       <div className="text-sm leading-relaxed">
         {fileParts.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
-            {fileParts.map((p, i) => (
+          <div className="mb-1.5 flex flex-wrap items-start gap-1.5">
+            {imageParts.map((p, i) => (
               <button
                 key={p.id}
                 type="button"
-                onClick={() => openLightbox(fileUrls, i)}
+                onClick={() => openLightbox(imageUrls, i)}
                 className="block cursor-zoom-in overflow-hidden rounded-lg border border-white/20 transition-opacity hover:opacity-80"
               >
                 <img
@@ -1115,6 +1120,30 @@ const UserPartsView = memo(
                   className="max-h-32 max-w-[200px] object-cover"
                 />
               </button>
+            ))}
+            {videoParts.map((p) => (
+              // biome-ignore lint/a11y/useMediaCaption: this is the person's own attachment, not a video for watching
+              <video
+                key={p.id}
+                src={p.url}
+                controls
+                playsInline
+                preload="metadata"
+                aria-label={p.filename ?? "Video attachment"}
+                className="max-h-56 max-w-[280px] rounded-lg border border-white/20"
+              />
+            ))}
+            {documentParts.map((p) => (
+              <a
+                key={p.id}
+                href={p.url}
+                download={p.filename ?? "attachment"}
+                className="flex max-w-[240px] items-center gap-1.5 rounded-lg border border-white/20 bg-black/10 px-2 py-1 text-xs text-current transition-opacity hover:opacity-80"
+                title={`Download ${p.filename ?? "attachment"}`}
+              >
+                <FileText aria-hidden="true" size={14} className="shrink-0" />
+                <span className="truncate">{p.filename ?? "Attachment"}</span>
+              </a>
             ))}
           </div>
         )}

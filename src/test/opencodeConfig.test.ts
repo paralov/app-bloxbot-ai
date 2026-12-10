@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { DEFAULT_SYSTEM_PROMPT } from "@/lib/systemPrompt";
 import {
+  contextTokens,
   createOpenCodeConfig,
   studioMcpCommand,
+  unoRouterProviderModels,
   withBlender,
   withSystemPrompt,
+  withUnoRouterModels,
 } from "../../electron/opencodeConfig";
 
 const broker = { url: "http://127.0.0.1:43210/mcp" };
@@ -35,6 +38,57 @@ describe("Studio MCP command", () => {
 describe("OpenCode configuration", () => {
   it("does not install third-party authentication plugins by default", () => {
     expect(createOpenCodeConfig(broker)).not.toHaveProperty("plugin");
+  });
+});
+
+const catalogModel = {
+  id: "acme/chat-pro",
+  name: "Chat Pro",
+  vendor: "Acme",
+  free: false,
+  online: true,
+  context: "262.1K",
+  inputPrice: 1.5,
+  outputPrice: 4,
+  vision: true,
+  video: false,
+  files: true,
+  tools: true,
+};
+
+describe("UnoRouter's catalog", () => {
+  it("reads the context sizes UnoRouter tags", () => {
+    expect(contextTokens("1.1M")).toBe(1_100_000);
+    expect(contextTokens("262.1K")).toBe(262_100);
+    expect(contextTokens("8K")).toBe(8_000);
+    expect(contextTokens(null)).toBeNull();
+    expect(contextTokens("big")).toBeNull();
+  });
+
+  it("registers models in the shape OpenCode reads, keeping abilities and limits", () => {
+    expect(unoRouterProviderModels([catalogModel])).toEqual({
+      "acme/chat-pro": {
+        name: "Chat Pro",
+        capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
+        limit: { context: 262_100, output: 32_000 },
+      },
+    });
+  });
+
+  it("adds only the catalog when asked, so OpenCode can select the model", () => {
+    const withCatalog = JSON.stringify(createOpenCodeConfig(broker, null, null, [catalogModel]));
+    expect(JSON.parse(withCatalog).providers.unorouter.models).toHaveProperty("acme/chat-pro");
+
+    const withOtherProvider = JSON.stringify({
+      ...JSON.parse(withCatalog),
+      providers: { other: { models: { keep: {} } } },
+    });
+    const added = JSON.parse(withUnoRouterModels(withOtherProvider, [catalogModel]));
+    expect(added.providers.other.models).toHaveProperty("keep");
+    expect(added.providers.unorouter.models).toHaveProperty("acme/chat-pro");
+
+    const removed = JSON.parse(withUnoRouterModels(JSON.stringify(added), null));
+    expect(removed.providers).toEqual({ other: { models: { keep: {} } } });
   });
 });
 

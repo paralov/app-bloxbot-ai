@@ -23,6 +23,8 @@ const api: DesktopApi = {
   },
   getVersion: () => ipcRenderer.invoke(channels.getVersion),
   getInstructionFiles: () => ipcRenderer.invoke(channels.getInstructionFiles),
+  getUnoRouterCatalog: () => ipcRenderer.invoke(channels.getUnoRouterCatalog),
+  setUnoRouterModels: (enabled) => ipcRenderer.invoke(channels.setUnoRouterModels, enabled),
   openUrl: (url) => ipcRenderer.invoke(channels.openUrl, url),
   loadConfig: () => ipcRenderer.invoke(channels.loadConfig),
   patchConfig: (patch: Partial<AppConfig>) => ipcRenderer.invoke(channels.patchConfig, patch),

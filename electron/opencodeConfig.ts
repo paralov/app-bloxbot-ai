@@ -2,6 +2,7 @@ import { win32 } from "node:path";
 
 import { STUDIO_MCP_SERVER_NAME } from "../src/lib/studioMcp";
 import { DEFAULT_SYSTEM_PROMPT } from "../src/lib/systemPrompt";
+import { type UnoRouterModel, UNOROUTER_PROVIDER_ID } from "../src/types/unorouter";
 
 export const BLENDER_MCP_SERVER_NAME = "blender";
 
@@ -69,11 +70,53 @@ const agentSystem = (systemPrompt: string | null | undefined, hasBlender: boolea
   return hasBlender ? `${base}\n\n${BLENDER_PROMPT}` : base;
 };
 
+const CONTEXT_TAG = /^(\d+(?:\.\d+)?)([KM])$/i;
+
+/** "262.1K" and "1.1M" as token counts, or null when UnoRouter didn't tag a size. */
+export function contextTokens(context: string | null): number | null {
+  const match = context ? CONTEXT_TAG.exec(context) : null;
+  if (!match?.[1] || !match[2]) return null;
+  const scale = match[2].toUpperCase() === "M" ? 1_000_000 : 1_000;
+  return Math.round(Number(match[1]) * scale);
+}
+
+export interface UnoRouterProviderModel {
+  name: string;
+  capabilities: {
+    tools: boolean;
+    input: string[];
+    output: string[];
+  };
+  limit?: { context: number; output: number };
+}
+
+/** UnoRouter's catalog in the shape OpenCode reads from `providers.unorouter.models`. */
+export function unoRouterProviderModels(
+  models: ReadonlyArray<UnoRouterModel>,
+): Record<string, UnoRouterProviderModel> {
+  const entries: Record<string, UnoRouterProviderModel> = {};
+  for (const model of models) {
+    const context = contextTokens(model.context);
+    const input = ["text"];
+    if (model.vision) input.push("image");
+    if (model.video) input.push("video");
+    if (model.files) input.push("pdf");
+    entries[model.id] = {
+      name: model.name,
+      capabilities: { tools: model.tools, input, output: ["text"] },
+      ...(context ? { limit: { context, output: Math.min(context, 32_000) } } : {}),
+    };
+  }
+  return entries;
+}
+
 export function createOpenCodeConfig(
   broker: { url: string },
   systemPrompt?: string | null,
   blender?: McpLocalServer | null,
+  unoRouterModels?: ReadonlyArray<UnoRouterModel> | null,
 ) {
+  const unoRouter = unoRouterModels?.length ? unoRouterProviderModels(unoRouterModels) : null;
   return {
     // Keep OpenCode's standard automatic context compaction enabled for long sessions.
     compaction: {
@@ -100,6 +143,7 @@ export function createOpenCodeConfig(
     ]),
     // OpenCode would otherwise load skills from ~/.claude and ~/.agents, which belong to other tools.
     plugins: ["*", "-opencode.config.compatibility"],
+    ...(unoRouter ? { providers: { [UNOROUTER_PROVIDER_ID]: { models: unoRouter } } } : {}),
     default_agent: "studio",
     agents: {
       studio: {
@@ -131,5 +175,29 @@ export function withBlender(
   if (blender) config.mcp.servers[BLENDER_MCP_SERVER_NAME] = blender;
   else delete config.mcp.servers[BLENDER_MCP_SERVER_NAME];
   config.agents.studio.system = agentSystem(systemPrompt, !!blender);
+  return JSON.stringify(config, null, 2);
+}
+
+/** Adds or removes UnoRouter's catalog in a config OpenCode has already read. */
+export function withUnoRouterModels(
+  contents: string,
+  models: ReadonlyArray<UnoRouterModel> | null,
+): string {
+  const config = JSON.parse(contents);
+  const providers = config.providers ?? {};
+  if (models && models.length > 0) {
+    providers[UNOROUTER_PROVIDER_ID] = {
+      ...providers[UNOROUTER_PROVIDER_ID],
+      models: unoRouterProviderModels(models),
+    };
+  } else {
+    const provider = providers[UNOROUTER_PROVIDER_ID];
+    if (provider) {
+      delete provider.models;
+      if (Object.keys(provider).length === 0) delete providers[UNOROUTER_PROVIDER_ID];
+    }
+  }
+  if (Object.keys(providers).length > 0) config.providers = providers;
+  else delete config.providers;
   return JSON.stringify(config, null, 2);
 }
