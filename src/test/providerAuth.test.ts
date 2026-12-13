@@ -12,11 +12,12 @@ import {
   visiblePrompts,
 } from "@/lib/providerAuth";
 
-// What OpenCode 1.18 reports for OpenAI.
+// What OpenCode 2.5 reports for OpenAI.
 const OPENAI_METHODS: ProviderAuthMethod[] = [
-  { type: "oauth", label: "ChatGPT Pro/Plus (browser)" },
-  { type: "oauth", label: "ChatGPT Pro/Plus (headless)" },
-  { type: "api", label: "Manually enter API Key" },
+  { type: "api", label: "API key" },
+  { type: "oauth", label: "Sign in with ChatGPT" },
+  { type: "oauth", label: "Codex browser (legacy)" },
+  { type: "oauth", label: "Codex device code (legacy)" },
 ];
 
 const COPILOT_PROMPTS: NonNullable<ProviderAuthMethod["prompts"]> = [
@@ -38,13 +39,14 @@ const COPILOT_PROMPTS: NonNullable<ProviderAuthMethod["prompts"]> = [
 ];
 
 describe("authMethodOptions", () => {
-  it("offers every OpenAI method, including the device code sign-in", () => {
+  it("offers every OpenAI method, with the ChatGPT sign-in first", () => {
     const options = authMethodOptions("openai", OPENAI_METHODS);
 
     expect(options.map((o) => [o.index, o.type, o.title])).toEqual([
-      [0, "oauth", "Sign in with ChatGPT"],
-      [1, "oauth", "Sign in with a device code"],
-      [2, "api", "Use an OpenAI API key"],
+      [1, "oauth", "Sign in with ChatGPT"],
+      [2, "oauth", "Sign in with Codex"],
+      [3, "oauth", "Sign in with a device code"],
+      [0, "api", "Use an OpenAI API key"],
     ]);
   });
 
@@ -119,12 +121,20 @@ describe("oauthRecovery", () => {
   it("steers a failed ChatGPT browser sign-in to the device code", () => {
     const recovery = oauthRecovery("openai", options[0], options);
 
-    expect(recovery.suggestedIndex).toBe(1);
+    expect(recovery.suggestedIndex).toBe(3);
+    // This sign-in doesn't share a port with Codex, so quitting Codex wouldn't help.
+    expect(recovery.hint).not.toMatch(/Codex/);
+  });
+
+  it("blames an open Codex for a failed Codex browser sign-in", () => {
+    const recovery = oauthRecovery("openai", options[1], options);
+
+    expect(recovery.suggestedIndex).toBe(3);
     expect(recovery.hint).toMatch(/Codex/);
   });
 
   it("gives other failures a generic next step", () => {
-    expect(oauthRecovery("openai", options[1], options)).toEqual({
+    expect(oauthRecovery("openai", options[2], options)).toEqual({
       hint: "Try again, or pick another way to connect.",
     });
   });

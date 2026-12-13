@@ -1,4 +1,4 @@
-import { isFreeTier } from "@/lib/providerAuth";
+import { hasOnlyFreeModels } from "@/lib/providerAuth";
 
 // OpenCode Go is OpenCode's own subscription for open coding models. It connects
 // like any API-key provider, and both plans share the `opencode-go` provider.
@@ -19,5 +19,5 @@ export const OPENCODE_GO = {
 export function shouldRecommendOpenCodeGo(
   connectedProviders: { id: string; source?: string }[],
 ): boolean {
-  return connectedProviders.every(isFreeTier);
+  return hasOnlyFreeModels(connectedProviders);
 }

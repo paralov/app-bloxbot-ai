@@ -68,6 +68,8 @@ export interface PromptResult {
 const INSTRUCTIONS_KEY = "bloxbot.prompt";
 const OAUTH_POLL_MS = 1000;
 const PAGE_SIZE = 200;
+const PLUGIN_POLL_MS = 50;
+const PLUGIN_WAIT_MS = 15_000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -166,7 +168,8 @@ function toModel(model: ModelInfo): Model {
   });
   const { capabilities } = model;
   return {
-    id: model.modelID,
+    // Not `modelID`, the name the provider knows it by, which a model shares with its faster speeds.
+    id: model.id,
     providerID: model.providerID,
     api: { id: model.modelID, url: "", npm: model.package ?? "" },
     name: model.name,
@@ -187,9 +190,11 @@ function toModel(model: ModelInfo): Model {
     },
     limit: model.limit,
     status: model.status,
+    speed: model.experimental?.speed,
     options: {},
     headers: {},
     release_date: "",
+    released: model.time?.released,
     variants:
       model.variants.length > 0
         ? Object.fromEntries(
@@ -224,7 +229,7 @@ function toProviderList(
   for (const model of models) {
     if (!model.enabled) continue;
     const provider = byProvider.get(model.providerID) ?? {};
-    provider[model.modelID] = toModel(model);
+    provider[model.id] = toModel(model);
     byProvider.set(model.providerID, provider);
   }
   const all = integrations.map(
@@ -241,7 +246,7 @@ function toProviderList(
   );
   return {
     all,
-    default: defaultModel ? { [defaultModel.providerID]: defaultModel.modelID } : {},
+    default: defaultModel ? { [defaultModel.providerID]: defaultModel.id } : {},
     connected: all
       .filter((provider) => Object.keys(provider.models).length > 0)
       // A signed-out Claude Code still lists its models.
@@ -301,13 +306,29 @@ export function createOpencodeClient(options: {
     }
   };
 
-  const integration = async (providerID: string) =>
-    api.integration.get({ integrationID: providerID, location }).then((result) => result.data);
+  /**
+   * OpenCode answers before its plugins have loaded, at startup and after a reload, with models and
+   * providers missing. It lists no plugins until they all have. Gives up quietly, because a partial
+   * list is corrected by `provider.updated`.
+   */
+  const pluginsLoaded = async () => {
+    const deadline = Date.now() + PLUGIN_WAIT_MS;
+    while (Date.now() < deadline) {
+      const { data } = await api.plugin.list({ location });
+      if (data.length > 0) return;
+      await sleep(PLUGIN_POLL_MS);
+    }
+  };
+
+  const integration = async (providerID: string) => {
+    await pluginsLoaded();
+    return (await api.integration.get({ integrationID: providerID, location })).data;
+  };
 
   /** Applies the prompt's model and instructions, which OpenCode 2 keeps on the session. */
   const defaultModel = async () => {
     const { data } = await api.model.default({ location }).catch(() => ({ data: null }));
-    return data ? { providerID: data.providerID, modelID: data.modelID } : undefined;
+    return data ? { providerID: data.providerID, modelID: data.id } : undefined;
   };
 
   const prepareTurn = async (input: PromptInput) => {
@@ -562,6 +583,7 @@ export function createOpencodeClient(options: {
     command: {
       list: (_input: object = {}, requestOptions?: RequestOptions) =>
         settle(requestOptions, async () => {
+          await pluginsLoaded();
           const commands = await api.command.list({ location });
           return commands.data.map(
             (command): Command => ({
@@ -597,6 +619,7 @@ export function createOpencodeClient(options: {
     provider: {
       list: (_input: object = {}, requestOptions?: RequestOptions) =>
         settle(requestOptions, async () => {
+          await pluginsLoaded();
           const [integrations, models, defaultModel] = await Promise.all([
             api.integration.list({ location }),
             api.model.list({ location }),
@@ -606,6 +629,7 @@ export function createOpencodeClient(options: {
         }),
       auth: (_input: object = {}, requestOptions?: RequestOptions) =>
         settle(requestOptions, async () => {
+          await pluginsLoaded();
           const integrations = await api.integration.list({ location });
           return Object.fromEntries(
             integrations.data.map((item) => [item.id, toAuthMethods(item.methods)]),

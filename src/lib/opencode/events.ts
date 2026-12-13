@@ -381,6 +381,9 @@ export class EventTranslator {
           }),
         ];
       }
+      // Sent once OpenCode has the models a ChatGPT account can use, which can be after the sign-in.
+      case "model.updated":
+        return [{ type: "provider.updated", properties: {} }];
       // The goal plugin's own event, which arrives on the same stream.
       case "rpc.opencode.goal.changed":
         return [{ type: "goal.changed", properties: event.data as EventGoalChanged["properties"] }];

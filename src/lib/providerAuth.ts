@@ -15,18 +15,28 @@ export interface AuthMethodOption {
   prompts: AuthPrompt[];
 }
 
-// OpenCode labels are written for its terminal UI; these read better as buttons.
+// OpenCode labels are written for its terminal UI; these read better as buttons. Listed in the
+// order to offer them.
+const CHATGPT_SIGN_IN = "Sign in with ChatGPT";
+const CODEX_BROWSER = "Codex browser (legacy)";
+const CODEX_DEVICE_CODE = "Codex device code (legacy)";
+
 const METHOD_COPY: Record<string, Record<string, { title: string; description: string }>> = {
   openai: {
-    "ChatGPT Pro/Plus (browser)": {
+    [CHATGPT_SIGN_IN]: {
       title: "Sign in with ChatGPT",
-      description: "Use your ChatGPT Plus or Pro plan. Opens your browser.",
+      description:
+        "Uses your plan. Opens your browser. OpenAI's page says OpenCode, which runs BloxBot's AI.",
     },
-    "ChatGPT Pro/Plus (headless)": {
+    [CODEX_BROWSER]: {
+      title: "Sign in with Codex",
+      description: "An older way to use your ChatGPT plan. Opens your browser.",
+    },
+    [CODEX_DEVICE_CODE]: {
       title: "Sign in with a device code",
       description: "Use your ChatGPT plan by entering a code on openai.com.",
     },
-    "Manually enter API Key": {
+    "API key": {
       title: "Use an OpenAI API key",
       description: "Pay per use with a key from platform.openai.com.",
     },
@@ -34,8 +44,8 @@ const METHOD_COPY: Record<string, Record<string, { title: string; description: s
 };
 
 /**
- * Every way a provider can be connected, in OpenCode's order. Providers that
- * report no methods still accept an API key.
+ * Every way a provider can be connected, in the order of its copy above, or else OpenCode's.
+ * Providers that report no methods still accept an API key.
  */
 export function authMethodOptions(
   providerId: string,
@@ -44,8 +54,11 @@ export function authMethodOptions(
   if (!methods || methods.length === 0) {
     return [{ index: -1, type: "api", label: "API key", title: "Use an API key", prompts: [] }];
   }
-  return methods.map((method, index) => {
-    const copy = METHOD_COPY[providerId]?.[method.label];
+  const copies = METHOD_COPY[providerId] ?? {};
+  const order = Object.keys(copies);
+  const rank = (label: string) => (order.includes(label) ? order.indexOf(label) : order.length);
+  const options = methods.map((method, index): AuthMethodOption => {
+    const copy = copies[method.label];
     return {
       index,
       type: method.type,
@@ -55,6 +68,7 @@ export function authMethodOptions(
       prompts: method.prompts ?? [],
     };
   });
+  return options.sort((a, b) => rank(a.label) - rank(b.label));
 }
 
 /** The prompts to show given the answers so far; `when` hides follow-up questions. */
@@ -116,32 +130,36 @@ export interface OAuthRecovery {
 }
 
 /**
- * What to tell a user after a sign-in fails. ChatGPT's browser sign-in listens on
- * the same local port as the Codex app and CLI, and once it has failed OpenCode
- * keeps handing out sign-in links that can never complete. The device code
- * sign-in does not need the port, so point there.
+ * What to tell a user after a sign-in fails. Both browser sign-ins need OpenAI's
+ * page to reach this computer, which the device code doesn't, so point there. The
+ * Codex one also listens on the same local port as the Codex app and CLI, and once
+ * it has failed OpenCode keeps handing out sign-in links that can never complete.
  */
 export function oauthRecovery(
   providerId: string,
   method: AuthMethodOption | undefined,
   options: AuthMethodOption[],
 ): OAuthRecovery {
-  if (providerId === "openai" && method?.label === "ChatGPT Pro/Plus (browser)") {
-    const deviceCodeOption = options.find((o) => o.label === "ChatGPT Pro/Plus (headless)");
-    if (deviceCodeOption) {
+  const hint = "Try again, or pick another way to connect.";
+  if (providerId === "openai") {
+    const deviceCodeOption = options.find((o) => o.label === CODEX_DEVICE_CODE);
+    if (deviceCodeOption && method?.label === CHATGPT_SIGN_IN) {
+      return { hint, suggestedIndex: deviceCodeOption.index };
+    }
+    if (deviceCodeOption && method?.label === CODEX_BROWSER) {
       return {
         hint: "This usually means the Codex app or Codex CLI is open. Sign in with a device code instead, or quit Codex and restart BloxBot.",
         suggestedIndex: deviceCodeOption.index,
       };
     }
   }
-  return { hint: "Try again, or pick another way to connect." };
+  return { hint };
 }
 
 const CONNECT_HINTS: Record<string, string> = {
   opencode: "More models, pay as you go with a Zen key",
   "opencode-go": "Subscription for open coding models, from $10/month",
-  openai: "ChatGPT Plus or Pro plan, or an API key",
+  openai: "ChatGPT plan or API key",
   "github-copilot": "GitHub Copilot subscription",
   [CLAUDE_AGENT_PROVIDER]: "Use your Claude plan or another Claude Code login",
 };
@@ -172,4 +190,9 @@ export function providerDisplayName(provider: { id: string; name: string; source
  */
 export function isFreeTier(provider: { id: string; source?: string }): boolean {
   return provider.id === "opencode" && provider.source === "custom";
+}
+
+/** True until someone connects an account or key of their own. */
+export function hasOnlyFreeModels(connected: { id: string; source?: string }[]): boolean {
+  return connected.every(isFreeTier);
 }

@@ -40,7 +40,8 @@ interface PreferencesContextValue {
   /** Models refused in the user's region. */
   unavailableModels: Set<string>;
   detailedAnalyticsEnabled: boolean;
-  setSelectedModel: (modelID: string) => void;
+  /** Changing only the speed keeps the effort, since it is still the same model. */
+  setSelectedModel: (modelID: string, options?: { keepVariant?: boolean }) => void;
   setSelectedVariant: (variant: string | null) => void;
   toggleModelVisibility: (modelKey: string) => void;
   markModelUnavailable: (modelKey: string) => void;
@@ -222,10 +223,10 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     if (restoring) setSelectedModelState(restoring);
   }, [configData, connectedProviders, providerList, selectedModel, unavailableModels]);
 
-  const setSelectedModel = useCallback((modelID: string) => {
+  const setSelectedModel = useCallback((modelID: string, options?: { keepVariant?: boolean }) => {
     setSelectedModelState((current) => {
       // A variant belongs to its model, and another model may not have it.
-      if (current !== modelID) setSelectedVariantState(null);
+      if (current !== modelID && !options?.keepVariant) setSelectedVariantState(null);
       return modelID;
     });
     patchConfig({ lastModel: modelID }).catch(() => {});

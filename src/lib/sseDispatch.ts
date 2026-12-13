@@ -91,6 +91,10 @@ function dispatchEvent(
   const currentSessionId = activeSessionIdRef.current;
 
   switch (event.type) {
+    case "provider.updated": {
+      void queryClient.invalidateQueries({ queryKey: qk.providers });
+      break;
+    }
     case "session.created": {
       const { info } = event.properties;
       if (!isVisibleSession(info)) break;

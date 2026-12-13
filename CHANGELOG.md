@@ -7,6 +7,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Use GPT-6.3 Astra with your ChatGPT Plus, Pro or Business plan. Connect ChatGPT under Settings → Providers → OpenAI, then pick the model under the message box. No API key needed.
+- Model, effort and speed are now in one menu. Turn on Fast for supported models, such as GPT-6.3 Astra. Fast uses more of your plan's allowance.
+
+### Changed
+
+- BloxBot asks OpenAI which models your account can use, so new ones appear without a BloxBot update.
+- BloxBot now runs on OpenCode 2.5. After updating, the new engine downloads once, the first time you open BloxBot.
+
+### Fixed
+
+- Models with two speeds showed only as "Fast" in the model list. Each model now appears once under its own name.
+- Signing in with ChatGPT now shows newer models such as GPT-6.2 and GPT-6.3 Astra.
+- The OpenAI sign-in choices have clear names again, instead of the engine's "Codex browser (legacy)".
+
 ## [0.15.1] - 2026-11-06
 
 ### Changed

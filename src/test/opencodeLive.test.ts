@@ -928,7 +928,9 @@ describe.skipIf(!BIN)("[no model] Running a chat", () => {
         };
 
         expect(await send({ providerID: "opencode", modelID: other })).toBe(other);
-        expect(await send()).toBe(defaultID);
+        // OpenCode's default follows the last model used for as long as it's still offered.
+        const current = await client.provider.list({}, { throwOnError: true });
+        expect(await send()).toBe(current.data.default.opencode);
       },
     );
   }, 60_000);

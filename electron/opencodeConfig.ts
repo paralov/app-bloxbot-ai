@@ -79,9 +79,13 @@ export function createOpenCodeConfig(
     compaction: {
       auto: true,
     },
+    // OpenCode can run prompts and shell commands on a schedule, which BloxBot has no way to show or stop.
+    automations: false,
     // The chat's task list. OpenCode 2 only offers the todo tool behind this flag.
     experimental: {
       todo: true,
+      // Says which models are another one served faster or slower, so each is listed once.
+      model_speeds: true,
     },
     mcp: {
       servers: {
