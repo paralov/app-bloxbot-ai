@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-13
+
 ### Added
 
 - Use GPT-6.3 Astra with your ChatGPT Plus, Pro or Business plan. Connect ChatGPT under Settings → Providers → OpenAI, then pick the model under the message box. No API key needed.
@@ -422,7 +424,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - OpenCode downloads are restricted to official GitHub release assets and verified with SHA-256 digests before installation and on every cache reuse.
 - Electron runs with context isolation, renderer sandboxing, Node.js integration disabled, validated IPC payloads, and external navigation blocked.
 
-[Unreleased]: https://github.com/paralov/app-bloxbot-ai/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/paralov/app-bloxbot-ai/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/paralov/app-bloxbot-ai/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/paralov/app-bloxbot-ai/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/paralov/app-bloxbot-ai/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/paralov/app-bloxbot-ai/compare/v0.13.7...v0.14.0
