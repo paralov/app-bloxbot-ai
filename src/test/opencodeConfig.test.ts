@@ -36,6 +36,28 @@ describe("OpenCode configuration", () => {
   it("does not install third-party authentication plugins by default", () => {
     expect(createOpenCodeConfig(broker)).not.toHaveProperty("plugin");
   });
+
+  it("configures the local Ollama endpoint and preserves it when settings change", () => {
+    const written = JSON.stringify(createOpenCodeConfig(broker));
+    expect(JSON.parse(written).providers.ollama.settings.baseURL).toBe(
+      "http://127.0.0.1:11434/v1",
+    );
+
+    const promptChanged = JSON.parse(withSystemPrompt(written, "Be brief."));
+    expect(promptChanged.providers.ollama.settings.baseURL).toBe(
+      "http://127.0.0.1:11434/v1",
+    );
+
+    const blender = {
+      type: "local" as const,
+      command: ["/blender-mcp"],
+      environment: {},
+    };
+    const blenderChanged = JSON.parse(withBlender(written, blender, null));
+    expect(blenderChanged.providers.ollama.settings.baseURL).toBe(
+      "http://127.0.0.1:11434/v1",
+    );
+  });
 });
 
 describe("system prompt", () => {
