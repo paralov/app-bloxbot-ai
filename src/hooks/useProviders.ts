@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
+import { isSpeedOf, speedsOf } from "@/lib/modelSpeed";
 import type {
   ProviderAuthMethod,
   ProviderAuthResponse,
   ProviderListResponse,
 } from "@/lib/opencode/types";
-
 import { providerDisplayName } from "@/lib/providerAuth";
 import { qk } from "@/lib/queryKeys";
 import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
@@ -53,12 +53,15 @@ export function useConnectedProviders(): string[] {
   return data?.connected ?? [];
 }
 
+/** Every model once. One served at several speeds lists the others in `speeds`. */
 export function useAllModels(): ModelInfo[] {
   const { data } = useProvidersQuery();
   if (!data?.all) return [];
   const models: ModelInfo[] = [];
   for (const provider of data.all) {
     for (const model of Object.values(provider.models)) {
+      if (isSpeedOf(model, provider.models)) continue;
+      const speeds = speedsOf(model.id, provider.models);
       models.push({
         id: model.id,
         name: model.name,
@@ -66,6 +69,8 @@ export function useAllModels(): ModelInfo[] {
         providerName: providerDisplayName(provider),
         status: model.status,
         variants: model.variants,
+        released: model.released,
+        ...(speeds.length > 0 ? { speeds } : {}),
       });
     }
   }

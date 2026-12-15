@@ -1,7 +1,7 @@
 {
   "name": "bloxbot",
   "private": true,
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "AI-assisted Roblox development from a secure desktop app",
   "type": "module",
   "main": "dist-electron/main/main.js",
@@ -32,7 +32,7 @@
   "dependencies": {
     "@lexical/react": "^0.48.0",
     "@modelcontextprotocol/sdk": "1.26.0",
-    "@opencode/client": "2.2.5",
+    "@opencode/client": "2.5.1",
     "@shikijs/core": "^4.3.1",
     "@shikijs/engine-javascript": "^4.3.1",
     "@shikijs/langs": "^4.3.1",

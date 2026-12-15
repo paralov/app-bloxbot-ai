@@ -4,28 +4,25 @@ import posthog from "posthog-js/dist/module.full.no-external.js";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import GoalPill from "@/components/GoalPill";
 import ModelStatusBadge from "@/components/ModelStatusBadge";
+import { effortLabel, ModelTune, SpeedIcon } from "@/components/ModelTune";
 import PromptEditor, { type PromptEditorHandle } from "@/components/PromptEditor";
+import ProviderLogo from "@/components/ProviderLogo";
 import TodoPill, { hasOpenTodos } from "@/components/TodoPill";
-import {
-  MENU_TRIGGER,
-  MenuChevron,
-  MenuContent,
-  MenuItem,
-  MenuLabel,
-  MenuSearch,
-} from "@/components/ui/menu";
+import { MENU_TRIGGER, MenuChevron, MenuItem, MenuLabel, MenuSearch } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useAbort } from "@/hooks/mutations/useAbort";
 import { useSendMessage } from "@/hooks/mutations/useSendMessage";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
-import { useAllModels, useConnectedProviders } from "@/hooks/useProviders";
+import { useAllModels, useAllProviders, useConnectedProviders } from "@/hooks/useProviders";
 import { useSessionGoal } from "@/hooks/useSessionGoal";
 import { useIsBusy } from "@/hooks/useSessionStatuses";
 import { useTodos } from "@/hooks/useTodos";
 import { analyticsProperties } from "@/lib/analytics";
 import { EXPLORER_WAIT_NOTICES, OBJECT_DRAG_NAME_TYPE, OBJECT_DRAG_TYPE } from "@/lib/explorer";
+import { findSelected, speedLabel } from "@/lib/modelSpeed";
 import { notify } from "@/lib/notifications";
 import { needsStudio } from "@/lib/promptSuggestions";
+import { hasOnlyFreeModels, isFreeTier } from "@/lib/providerAuth";
 import { splitModelKey } from "@/lib/splitModelKey";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
@@ -249,20 +246,12 @@ const SendButton = memo(function SendButton({
   );
 });
 
-const EFFORT_LABELS: Record<string, string> = {
-  none: "No",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-  max: "Max",
-};
-
-/** OpenCode's names for a model's thinking levels, or Auto when the model decides. */
-function effortLabel(variant: string | null): string {
-  if (!variant) return "Auto";
-  return EFFORT_LABELS[variant] ?? variant;
+/** Opens the model list at the model in use. */
+function showSelected(list: HTMLDivElement | null) {
+  const selected = list?.querySelector<HTMLElement>('[aria-pressed="true"]');
+  if (!list || !selected) return;
+  const bottom = selected.offsetTop + selected.offsetHeight;
+  if (bottom > list.clientHeight) list.scrollTop = bottom - list.clientHeight / 2;
 }
 
 /** What was in the message box when something else took over the screen, by chat. */
@@ -363,6 +352,10 @@ function ChatInput({
   } = useExplorerReference();
   const allModels = useAllModels();
   const connectedProviders = useConnectedProviders();
+  const allProviders = useAllProviders();
+  const onlyFreeModels =
+    allProviders.some((p) => p.id === "openai") &&
+    hasOnlyFreeModels(allProviders.filter((p) => connectedProviders.includes(p.id)));
   const { activeSessionId, activeSessionIdRef } = useActiveSession();
   const isBusy = useIsBusy(activeSessionId);
   const {
@@ -393,13 +386,19 @@ function ChatInput({
     if (!isBusy) requestSync();
   }, [isBusy, requestSync, studioId]);
 
+  const [selectedProviderId, selectedModelId] = selectedModel
+    ? splitModelKey(selectedModel)
+    : [undefined, undefined];
+  const selected = useMemo(
+    () => findSelected(allModels, selectedProviderId, selectedModelId),
+    [allModels, selectedProviderId, selectedModelId],
+  );
+
   // Available variants for the currently selected model
   const availableVariants = useMemo(() => {
-    if (!selectedModel) return [];
-    const [, modelId] = splitModelKey(selectedModel);
-    const model = allModels.find((m) => m.id === modelId);
-    return model?.variants ? Object.keys(model.variants) : [];
-  }, [selectedModel, allModels]);
+    const variants = selected?.model.variants;
+    return variants ? Object.keys(variants) : [];
+  }, [selected]);
 
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
@@ -414,7 +413,6 @@ function ChatInput({
   const promptEditorRef = useRef<PromptEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modelSearchRef = useRef<HTMLInputElement>(null);
-  const [effortOpen, setEffortOpen] = useState(false);
   const dragCounterRef = useRef(0);
   const rejectTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const previousSessionRef = useRef(activeSessionId);
@@ -678,10 +676,14 @@ function ChatInput({
       groups[model.providerId].models.push(model);
     }
     for (const group of Object.values(groups))
-      group.models.sort((a, b) => a.name.localeCompare(b.name));
-    // Sort provider groups: popular first, then alphabetical
+      group.models.sort(
+        (a, b) => (b.released ?? 0) - (a.released ?? 0) || a.name.localeCompare(b.name),
+      );
+    // Someone's own providers first, popular ones leading, and the free models after them.
+    const free = new Set(allProviders.filter(isFreeTier).map((provider) => provider.id));
     const entries = Object.entries(groups);
     entries.sort(([aId], [bId]) => {
+      if (free.has(aId) !== free.has(bId)) return free.has(aId) ? 1 : -1;
       const aIdx = POPULAR.indexOf(aId);
       const bIdx = POPULAR.indexOf(bId);
       if (aIdx >= 0 && bIdx >= 0) return aIdx - bIdx;
@@ -690,7 +692,7 @@ function ChatInput({
       return groups[aId].providerName.localeCompare(groups[bId].providerName);
     });
     return entries;
-  }, [allModels, connectedProviders, hiddenModels, modelSearch]);
+  }, [allModels, allProviders, connectedProviders, hiddenModels, modelSearch]);
 
   function handleSubmit() {
     const editorText = promptEditorRef.current?.getText() ?? text;
@@ -741,20 +743,16 @@ function ChatInput({
   }
 
   function handleModelClick(model: ModelInfo) {
-    const fullId = `${model.providerId}/${model.id}`;
-    setSelectedModel(fullId);
+    const current = model === selected?.model;
+    if (!current) setSelectedModel(`${model.providerId}/${model.id}`);
+    // The menu stays open to set the new model's effort and speed. Clicking it again is done.
+    const tunable = !!model.speeds || Object.keys(model.variants ?? {}).length > 0;
+    if (!current && tunable) return;
     setShowModelPicker(false);
     setModelSearch("");
   }
 
-  const [selectedProviderId, selectedModelId] = selectedModel
-    ? splitModelKey(selectedModel)
-    : [undefined, undefined];
-  const modelDisplay = selectedModelId
-    ? (allModels.find(
-        (model) => model.providerId === selectedProviderId && model.id === selectedModelId,
-      )?.name ?? selectedModelId)
-    : "Select model";
+  const modelDisplay = selected?.model.name ?? selectedModelId ?? "Select model";
 
   function renderProviderGroup(
     providerId: string,
@@ -769,7 +767,7 @@ function ChatInput({
           return (
             <MenuItem
               key={fullId}
-              checked={selectedModel === fullId}
+              checked={selected?.model === model}
               disabled={refused}
               description={refused ? "Not offered in your region" : undefined}
               className={refused ? "opacity-60" : undefined}
@@ -934,14 +932,26 @@ function ChatInput({
               >
                 <PopoverTrigger asChild>
                   <button type="button" className={MENU_TRIGGER}>
-                    <span className="truncate">{modelDisplay}</span>
+                    <span className="truncate text-foreground">{modelDisplay}</span>
+                    {selectedVariant && (
+                      <span className="ml-0.5 shrink-0">
+                        {effortLabel(selectedVariant)}
+                        <span className="sr-only"> effort</span>
+                      </span>
+                    )}
+                    {selected?.speed && (
+                      <span className="flex shrink-0" title={speedLabel(selected.speed)}>
+                        <SpeedIcon speed={selected.speed} speeds={selected.model.speeds ?? []} />
+                        <span className="sr-only">{speedLabel(selected.speed)} speed</span>
+                      </span>
+                    )}
                     <MenuChevron />
                   </button>
                 </PopoverTrigger>
                 <PopoverContent
                   side="top"
                   align="start"
-                  className="flex max-h-80 w-80 flex-col p-0!"
+                  className="flex max-h-96 w-[440px] max-w-[calc(100vw-16px)] flex-col p-0!"
                 >
                   <MenuSearch
                     inputRef={modelSearchRef}
@@ -949,7 +959,7 @@ function ChatInput({
                     onChange={setModelSearch}
                     placeholder="Search models..."
                   />
-                  <div className="min-h-0 flex-1 overflow-y-auto p-1">
+                  <div ref={showSelected} className="relative min-h-0 flex-1 overflow-y-auto p-1">
                     {modelsByProvider.map(([id, group]) => renderProviderGroup(id, group))}
                     {modelsByProvider.length === 0 && (
                       <MenuLabel className="text-center">
@@ -957,8 +967,41 @@ function ChatInput({
                       </MenuLabel>
                     )}
                   </div>
+                  {selected && (
+                    <ModelTune
+                      key={`${selected.model.providerId}/${selected.model.id}`}
+                      variants={availableVariants}
+                      variant={selectedVariant}
+                      onVariant={setSelectedVariant}
+                      speeds={selected.model.speeds ?? []}
+                      speed={selected.speed}
+                      onSpeed={(speed) =>
+                        setSelectedModel(
+                          `${selected.model.providerId}/${speed?.modelId ?? selected.model.id}`,
+                          { keepVariant: true },
+                        )
+                      }
+                    />
+                  )}
                   {onOpenSettings ? (
                     <div className="shrink-0 border-t p-1">
+                      {onlyFreeModels && (
+                        <MenuItem
+                          role="button"
+                          onClick={() => {
+                            posthog.capture(
+                              "model_picker_connect_chatgpt_clicked",
+                              analyticsProperties("chat"),
+                            );
+                            setShowModelPicker(false);
+                            setModelSearch("");
+                            onOpenSettings();
+                          }}
+                        >
+                          <ProviderLogo providerId="openai" className="-mx-[3px]" />
+                          Connect ChatGPT for GPT-6.3 Astra
+                        </MenuItem>
+                      )}
                       <MenuItem
                         role="button"
                         onClick={() => {
@@ -978,34 +1021,6 @@ function ChatInput({
                   ) : null}
                 </PopoverContent>
               </Popover>
-
-              {availableVariants.length > 0 && (
-                <Popover open={effortOpen} onOpenChange={setEffortOpen}>
-                  <PopoverTrigger asChild>
-                    <button type="button" className={MENU_TRIGGER}>
-                      {effortLabel(selectedVariant)} effort
-                      <MenuChevron />
-                    </button>
-                  </PopoverTrigger>
-                  <MenuContent side="top" align="start" className="w-56">
-                    <MenuLabel>
-                      How long the model thinks before it answers. More is slower.
-                    </MenuLabel>
-                    {[null, ...availableVariants].map((variant) => (
-                      <MenuItem
-                        key={variant ?? "auto"}
-                        checked={selectedVariant === variant}
-                        onClick={() => {
-                          setSelectedVariant(variant);
-                          setEffortOpen(false);
-                        }}
-                      >
-                        {effortLabel(variant)}
-                      </MenuItem>
-                    ))}
-                  </MenuContent>
-                </Popover>
-              )}
             </div>
             <SendButton
               text={text}

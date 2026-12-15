@@ -23,27 +23,27 @@ export interface PinnedOpenCodeRelease {
   readonly assets: Readonly<Record<string, PinnedOpenCodeAsset>>;
 }
 
-const TAG = "v2.2.5";
+const TAG = "v2.5.1";
 const download = (assetName: string) =>
   `https://github.com/anomalyco/opencode/releases/download/${TAG}/${assetName}`;
 
 export const PINNED_OPENCODE_RELEASE: PinnedOpenCodeRelease = {
-  version: "2.2.5",
+  version: "2.5.1",
   assets: {
     "darwin-arm64": {
       assetName: "opencode-darwin-arm64.zip",
       url: download("opencode-darwin-arm64.zip"),
-      sha256: "25ba9908979fa7d764792c82589b4b5768ab1511154e0317d98aa77d216ce767",
+      sha256: "f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca",
     },
     "win32-x64": {
       assetName: "opencode-windows-x64.zip",
       url: download("opencode-windows-x64.zip"),
-      sha256: "2f3bfd6b3527c60c2a882557b20ddc9ba6bdff4b5a8fe61c853da8fcfb3076e8",
+      sha256: "0072544b2a8bc9c8abbd866c7989bf41e70e8ff003b077acec8edbe63e7fe430",
     },
     "linux-x64": {
       assetName: "opencode-linux-x64.tar.gz",
       url: download("opencode-linux-x64.tar.gz"),
-      sha256: "09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e",
+      sha256: "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def",
     },
   },
 };

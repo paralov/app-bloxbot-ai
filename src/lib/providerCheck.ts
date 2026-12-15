@@ -1,4 +1,5 @@
 import { type ModelError, modelErrorDetail } from "@/lib/modelError";
+import { isSpeedOf } from "@/lib/modelSpeed";
 import type { Model, Provider } from "@/lib/opencode/types";
 import { splitModelKey } from "@/lib/splitModelKey";
 
@@ -54,9 +55,13 @@ export function checkModels(
 ): Model[] {
   const rank = (m: Model) =>
     m.id === preferred.selected ? 0 : m.id === preferred.default ? 1 : m.status === "alpha" ? 3 : 2;
-  return Object.values(provider.models)
-    .filter(canChat)
-    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return (
+    Object.values(provider.models)
+      .filter(canChat)
+      // Another speed of a listed model proves nothing more, unless it's the one in use.
+      .filter((m) => m.id === preferred.selected || !isSpeedOf(m, provider.models))
+      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  );
 }
 
 /** The model a check starts on (the first of checkModels). */

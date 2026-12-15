@@ -1,3 +1,4 @@
+import { isSpeedOf } from "@/lib/modelSpeed";
 import type { ProviderListResponse } from "@/lib/opencode/types";
 import { isFreeTier } from "@/lib/providerAuth";
 import { splitModelKey } from "@/lib/splitModelKey";
@@ -34,13 +35,15 @@ export function pickFreeModel(
   const candidates = list.all
     .filter((provider) => isFreeTier(provider) && list.connected.includes(provider.id))
     .flatMap((provider) =>
-      Object.values(provider.models).map((model) => ({
-        key: `${provider.id}/${model.id}`,
-        name: model.name,
-        isDefault: list.default[provider.id] === model.id,
-        isPreview: model.status === "alpha" || model.status === "beta",
-        isDeprecated: model.status === "deprecated",
-      })),
+      Object.values(provider.models)
+        .filter((model) => !isSpeedOf(model, provider.models))
+        .map((model) => ({
+          key: `${provider.id}/${model.id}`,
+          name: model.name,
+          isDefault: list.default[provider.id] === model.id,
+          isPreview: model.status === "alpha" || model.status === "beta",
+          isDeprecated: model.status === "deprecated",
+        })),
     )
     .filter(
       (model) =>

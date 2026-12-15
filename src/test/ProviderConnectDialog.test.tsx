@@ -19,8 +19,8 @@ vi.mock("@/hooks/mutations/useExternalLogin", () => ({ useExternalLogin: () => v
 vi.mock("@/hooks/useProviders", () => ({
   useAuthMethods: () => ({
     openai: [
-      { type: "oauth", label: "ChatGPT Pro/Plus (browser)" },
-      { type: "oauth", label: "ChatGPT Pro/Plus (headless)" },
+      { type: "oauth", label: "Sign in with ChatGPT" },
+      { type: "oauth", label: "Codex device code (legacy)" },
       { type: "api", label: "Manually enter API Key" },
     ],
   }),

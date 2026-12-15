@@ -39,6 +39,15 @@ const turnStart = [
 ];
 
 describe("EventTranslator", () => {
+  it("says the providers changed once, when a ChatGPT account's models arrive", () => {
+    const events = translate(
+      event("integration.updated", {}),
+      event("provider.updated", {}),
+      event("model.updated", {}),
+    );
+    expect(events).toEqual([{ type: "provider.updated", properties: {} }]);
+  });
+
   it("turns a prompt into a user message with its text", () => {
     const [message, part] = translate(turnStart[0] as OpenCodeEvent);
     expect(message).toMatchObject({
