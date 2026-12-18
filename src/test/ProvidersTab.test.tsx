@@ -5,6 +5,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 
 const hidden = vi.hoisted(() => ({ toggle: vi.fn(), set: new Set<string>() }));
 const unoRouter = vi.hoisted(() => ({ enabled: false, set: vi.fn() }));
+const connected = vi.hoisted(() => ({ ids: ["anthropic"] }));
 
 const model = (id: string, name: string, providerId: string, providerName: string) => ({
   id,
@@ -18,8 +19,10 @@ vi.mock("@/hooks/useProviders", () => ({
   useAllProviders: () => [
     { id: "anthropic", name: "Anthropic", source: "api", models: {} },
     { id: "openai", name: "OpenAI", source: "custom", models: {} },
+    { id: "opencode", name: "OpenCode Zen", source: "custom", models: {} },
+    { id: "opencode-go", name: "OpenCode Go", source: "custom", models: {} },
   ],
-  useConnectedProviders: () => ["anthropic"],
+  useConnectedProviders: () => connected.ids,
   useAllModels: () => [
     model("opus", "Claude Opus", "anthropic", "Anthropic"),
     model("haiku", "Claude Haiku", "anthropic", "Anthropic"),
@@ -64,6 +67,20 @@ describe("Settings: providers and their models", () => {
     hidden.set = new Set();
     unoRouter.enabled = false;
     unoRouter.set.mockClear();
+    connected.ids = ["anthropic"];
+  });
+
+  it("points someone on the free models to their ChatGPT plan", async () => {
+    connected.ids = ["opencode"];
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in with ChatGPT" }));
+    expect(screen.getByRole("dialog", { name: "Connect OpenAI" })).toBeInTheDocument();
+  });
+
+  it("doesn't recommend ChatGPT to someone who connected an account of their own", async () => {
+    open();
+    await screen.findByRole("heading", { name: "Providers" });
+    expect(screen.queryByText("Already have ChatGPT?")).not.toBeInTheDocument();
   });
 
   it("has one place for providers and models", async () => {

@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [Unreleased]
+
 ### Added
 
 - Turn on UnoRouter models in Settings, Providers, to add the models your UnoRouter key can use to OpenCode and to the model menu. Without a key, or when the key's model list can't be read, every model UnoRouter offers is shown. A UnoRouter tab searches them by name or company, shows what each one can do (images, video, files, tools) and whether it's free, and the option stays off unless you choose it.
@@ -23,6 +25,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Changed
 
 - Attachments are limited to 20 MB each, 20 MB in total and five files per message.
+
+## [0.16.0] - 2026-12-15
+
+### Added
+
+- Use GPT-6.3 Astra with your ChatGPT Plus, Pro or Business plan. Connect ChatGPT under Settings → Providers → OpenAI, then pick the model under the message box. No API key needed.
+- Model, effort and speed are now in one menu. Turn on Fast for supported models, such as GPT-6.3 Astra. Fast uses more of your plan's allowance.
+
+### Changed
+
+- BloxBot asks OpenAI which models your account can use, so new ones appear without a BloxBot update.
+- BloxBot now runs on OpenCode 2.5. After updating, the new engine downloads once, the first time you open BloxBot.
+
+### Fixed
+
+- Models with two speeds showed only as "Fast" in the model list. Each model now appears once under its own name.
+- Signing in with ChatGPT now shows newer models such as GPT-6.2 and GPT-6.3 Astra.
+- The OpenAI sign-in choices have clear names again, instead of the engine's "Codex browser (legacy)".
 
 ## [0.15.1] - 2026-11-06
 
@@ -423,7 +443,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - OpenCode downloads are restricted to official GitHub release assets and verified with SHA-256 digests before installation and on every cache reuse.
 - Electron runs with context isolation, renderer sandboxing, Node.js integration disabled, validated IPC payloads, and external navigation blocked.
 
-[Unreleased]: https://github.com/paralov/app-bloxbot-ai/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/paralov/app-bloxbot-ai/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/paralov/app-bloxbot-ai/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/paralov/app-bloxbot-ai/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/paralov/app-bloxbot-ai/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/paralov/app-bloxbot-ai/compare/v0.13.7...v0.14.0

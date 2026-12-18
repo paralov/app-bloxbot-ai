@@ -45,6 +45,12 @@ describe("sseDispatch", () => {
     qc = makeQC();
   });
 
+  it("reads the providers again when OpenCode says they changed", () => {
+    qc.setQueryData(qk.providers, { all: [], default: {}, connected: [] });
+    dispatch(qc, { type: "provider.updated", properties: {} });
+    expect(qc.getQueryState(qk.providers)?.isInvalidated).toBe(true);
+  });
+
   // ── Session events ─────────────────────────────────────────────────
 
   describe("session.created", () => {

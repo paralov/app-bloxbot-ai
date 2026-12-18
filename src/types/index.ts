@@ -15,6 +15,17 @@ export interface ModelInfo {
   providerName: string;
   status?: "alpha" | "beta" | "deprecated" | "active";
   variants?: Record<string, Record<string, unknown>>;
+  released?: number;
+  /** The other speeds this model is served at, each a model of its own to OpenCode. */
+  speeds?: ModelSpeed[];
+}
+
+export interface ModelSpeed {
+  /** Such as "fast" or "flex". */
+  id: string;
+  faster: boolean;
+  /** What to send instead of the model's own ID to run at this speed. */
+  modelId: string;
 }
 
 /** Provider info from the API */

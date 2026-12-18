@@ -498,6 +498,18 @@ function ProvidersTab() {
     !needle &&
     shouldRecommendOpenCodeGo(allProviders.filter((p) => connectedProviders.includes(p.id)));
 
+  const openaiProvider = allProviders.find((p) => p.id === "openai");
+  const recommendChatGpt = !!openaiProvider && recommendGo;
+
+  function signInWithChatGpt() {
+    if (!openaiProvider) return;
+    posthog.capture(
+      "provider_recommendation_clicked",
+      analyticsProperties("providers", { provider: openaiProvider.id, source: "recommendation" }),
+    );
+    setConnecting(openaiProvider);
+  }
+
   function setUpGo(source: "recommendation" | "list") {
     if (!goProvider) return;
     posthog.capture(
@@ -601,8 +613,29 @@ function ProvidersTab() {
         </div>
       </div>
 
-      {recommendGo && (
+      {recommendChatGpt && (
         <div className="mt-6 rounded-lg border bg-card p-4">
+          <div className="flex items-start gap-3">
+            <ProviderLogo providerId="openai" className="hidden @md:flex" />
+            <div className="min-w-0">
+              <div className="text-sm font-medium">Already have ChatGPT?</div>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                GPT-6.3 Astra is included here with ChatGPT Plus, Pro or Business. No API key
+                needed.
+              </p>
+              <button
+                onClick={signInWithChatGpt}
+                className="mt-3 whitespace-nowrap rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                Sign in with ChatGPT
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {recommendGo && (
+        <div className={`${recommendChatGpt ? "mt-3" : "mt-6"} rounded-lg border bg-card p-4`}>
           <div className="flex items-start gap-3">
             <ProviderLogo providerId={OPENCODE_GO.providerId} className="hidden @md:flex" />
             <div className="min-w-0">

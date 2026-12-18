@@ -26,7 +26,7 @@ const OPEN_CODE_DOWNLOAD_PREFIX = "https://github.com/anomalyco/opencode/release
 // OpenCode's API isn't stable across minor releases and ships several times a week, so BloxBot
 // follows patches of the line its client was built against. Update `@opencode/client` to move on.
 const SUPPORTED_MAJOR = 2;
-const SUPPORTED_MINOR = 2;
+const SUPPORTED_MINOR = 5;
 const RELEASES_PER_PAGE = 100;
 const LOOKUP_TIMEOUT_MS = 15_000;
 /**

@@ -566,6 +566,10 @@ export type QuestionTool = {
 export type QuestionAnswer = Array<string>;
 
 export type Model = {
+  /** Set when this is another model (`base`) served faster or slower, such as "gpt-6.3-astra-fast". */
+  speed?: { base: string; id: string; faster: boolean };
+  /** When the model came out, as a timestamp. 0 when unknown. */
+  released?: number;
   id: string;
   providerID: string;
   api: {
@@ -982,7 +986,14 @@ export type ProviderAuthResponses = {
 
 export type ProviderAuthResponse = ProviderAuthResponses[keyof ProviderAuthResponses];
 
+/** The providers or their models changed, so the list needs reading again. */
+export type EventProviderUpdated = {
+  type: "provider.updated";
+  properties: Record<string, never>;
+};
+
 export type Event =
+  | EventProviderUpdated
   | EventSessionCreated
   | EventSessionUpdated
   | EventSessionDeleted
