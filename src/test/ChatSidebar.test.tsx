@@ -6,7 +6,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ChatSidebar from "@/components/ChatSidebar";
@@ -75,7 +75,10 @@ function createQueryClient() {
   });
 }
 
-function seedState(qc: QueryClient, opts: { sessions?: Session[] } = {}) {
+function seedState(
+  qc: QueryClient,
+  opts: { sessions?: Session[]; config?: Record<string, unknown> } = {},
+) {
   const sessions = opts.sessions ?? [];
 
   qc.setQueryData(qk.sessions, sessions);
@@ -87,6 +90,7 @@ function seedState(qc: QueryClient, opts: { sessions?: Session[] } = {}) {
     theme: "system",
     detailedAnalytics: "disabled",
     analyticsNoticeVersion: 2,
+    ...opts.config,
   });
 }
 
@@ -320,5 +324,112 @@ describe("ChatSidebar", () => {
     expect(client.session.update).not.toHaveBeenCalled();
     // Should show original title
     expect(screen.getByText("My Session")).toBeInTheDocument();
+  });
+
+  it("moves a chat into a folder by dragging it", async () => {
+    const s1 = makeSession("s1", "Loose chat");
+    const qc = createQueryClient();
+    seedState(qc, {
+      sessions: [s1],
+      config: {
+        sessionFolders: [{ id: "folder-1", name: "Work" }],
+        sessionFolderAssignments: {},
+      },
+    });
+
+    render(<TestSidebar client={createClient()} queryClient={qc} />);
+    const row = (await screen.findByText("Loose chat")).closest('[draggable="true"]');
+    expect(row).not.toBeNull();
+
+    const data = new Map<string, string>();
+    const dataTransfer = {
+      types: [] as string[],
+      effectAllowed: "none",
+      dropEffect: "none",
+      setData: (type: string, value: string) => {
+        data.set(type, value);
+        if (!dataTransfer.types.includes(type)) dataTransfer.types.push(type);
+      },
+      getData: (type: string) => data.get(type) ?? "",
+    };
+
+    fireEvent.dragStart(row as Element, { dataTransfer });
+    const folderName = screen.getByTitle("Work");
+    fireEvent.dragOver(folderName, { dataTransfer });
+    fireEvent.drop(folderName, { dataTransfer });
+
+    const folder = folderName.closest("div.group")?.parentElement as HTMLElement;
+    expect(within(folder).getByText("Loose chat")).toBeInTheDocument();
+  });
+
+  it("moves a chat out of a folder by dragging it to the loose list", async () => {
+    const s1 = makeSession("s1", "Filed chat");
+    const qc = createQueryClient();
+    seedState(qc, {
+      sessions: [s1],
+      config: {
+        sessionFolders: [{ id: "folder-1", name: "Work" }],
+        sessionFolderAssignments: { s1: "folder-1" },
+      },
+    });
+
+    render(<TestSidebar client={createClient()} queryClient={qc} />);
+    const row = (await screen.findByText("Filed chat")).closest('[draggable="true"]');
+    expect(row).not.toBeNull();
+    const folderName = screen.getByTitle("Work");
+    const folder = folderName.closest("div.group")?.parentElement as HTMLElement;
+    expect(within(folder).getByText("Filed chat")).toBeInTheDocument();
+
+    const data = new Map<string, string>();
+    const dataTransfer = {
+      types: [] as string[],
+      effectAllowed: "none",
+      dropEffect: "none",
+      setData: (type: string, value: string) => {
+        data.set(type, value);
+        if (!dataTransfer.types.includes(type)) dataTransfer.types.push(type);
+      },
+      getData: (type: string) => data.get(type) ?? "",
+    };
+
+    fireEvent.dragStart(row as Element, { dataTransfer });
+    const dropZone = screen.getByText("Drop a chat here to move it out of a folder");
+    fireEvent.dragOver(dropZone, { dataTransfer });
+    fireEvent.drop(dropZone, { dataTransfer });
+
+    await waitFor(() => expect(within(folder).queryByText("Filed chat")).not.toBeInTheDocument());
+    expect(qc.getQueryData<{ sessionFolderAssignments: Record<string, string> }>(qk.config))
+      .toMatchObject({ sessionFolderAssignments: {} });
+  });
+
+  it("creates a chat inside a folder from its plus button", async () => {
+    const created = makeSession("new-session", "New chat");
+    const client = createClient({
+      create: vi.fn().mockResolvedValue({ data: created }),
+    });
+    const onSessionSelect = vi.fn();
+    const qc = createQueryClient();
+    seedState(qc, {
+      config: {
+        sessionFolders: [{ id: "folder-1", name: "Work" }],
+        sessionFolderAssignments: {},
+      },
+    });
+
+    render(
+      <TestSidebar
+        client={client}
+        queryClient={qc}
+        onSessionSelect={onSessionSelect}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTitle("New chat in folder"));
+
+    await waitFor(() => expect(client.session.create).toHaveBeenCalled());
+    expect(onSessionSelect).toHaveBeenCalled();
+    const folderName = screen.getByTitle("Work");
+    const folder = folderName.closest("div.group")?.parentElement as HTMLElement;
+    expect(await within(folder).findByText("New chat")).toBeInTheDocument();
   });
 });

@@ -40,12 +40,15 @@ interface PreferencesContextValue {
   /** Models refused in the user's region. */
   unavailableModels: Set<string>;
   detailedAnalyticsEnabled: boolean;
+  /** Whether the model picker offers UnoRouter's searchable catalog. Off unless chosen. */
+  showUnoRouterCatalog: boolean;
   /** Changing only the speed keeps the effort, since it is still the same model. */
   setSelectedModel: (modelID: string, options?: { keepVariant?: boolean }) => void;
   setSelectedVariant: (variant: string | null) => void;
   toggleModelVisibility: (modelKey: string) => void;
   markModelUnavailable: (modelKey: string) => void;
   setDetailedAnalyticsEnabled: (enabled: boolean) => void;
+  setShowUnoRouterCatalog: (enabled: boolean) => void;
   notifications: NotificationPreferences;
   setNotificationKind: (kind: keyof NotificationKinds, enabled: boolean) => void;
   setNotificationSound: (enabled: boolean) => void;
@@ -74,6 +77,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const movedFromRef = useRef(new Set<string>());
   const [detailedAnalyticsEnabled, setDetailedAnalyticsEnabledState] = useState(false);
   const detailedAnalyticsEnabledRef = useRef(false);
+  const [showUnoRouterCatalog, setShowUnoRouterCatalogState] = useState(false);
+  const showUnoRouterCatalogRef = useRef(false);
 
   const [notifications, setNotifications] = useState<NotificationPreferences>(() => ({
     kinds: kindsFromConfig(null),
@@ -128,12 +133,24 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const setShowUnoRouterCatalog = useCallback((enabled: boolean) => {
+    const previous = showUnoRouterCatalogRef.current;
+    showUnoRouterCatalogRef.current = enabled;
+    setShowUnoRouterCatalogState(enabled);
+    patchConfig({ showUnoRouterCatalog: enabled }).catch(() => {
+      showUnoRouterCatalogRef.current = previous;
+      setShowUnoRouterCatalogState(previous);
+    });
+  }, []);
+
   // Initialize from config data when it arrives and notify once about opt-out metrics.
   useEffect(() => {
     if (!configData) return;
     setHiddenModels(new Set(configData.hiddenModels));
     unavailableRef.current = new Set(configData.unavailableModels ?? []);
     setUnavailableModels(unavailableRef.current);
+    showUnoRouterCatalogRef.current = configData.showUnoRouterCatalog ?? false;
+    setShowUnoRouterCatalogState(showUnoRouterCatalogRef.current);
     const loaded = { kinds: kindsFromConfig(configData), sound: configData.notificationSound };
     notificationsRef.current = loaded;
     applyNotifications(loaded);
@@ -265,12 +282,14 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       hiddenModels,
       unavailableModels,
       detailedAnalyticsEnabled,
+      showUnoRouterCatalog,
       notifications,
       setSelectedModel,
       setSelectedVariant,
       toggleModelVisibility,
       markModelUnavailable,
       setDetailedAnalyticsEnabled,
+      setShowUnoRouterCatalog,
       setNotificationKind,
       setNotificationSound,
     }),
@@ -280,12 +299,14 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       hiddenModels,
       unavailableModels,
       detailedAnalyticsEnabled,
+      showUnoRouterCatalog,
       notifications,
       setSelectedModel,
       setSelectedVariant,
       toggleModelVisibility,
       markModelUnavailable,
       setDetailedAnalyticsEnabled,
+      setShowUnoRouterCatalog,
       setNotificationKind,
       setNotificationSound,
     ],

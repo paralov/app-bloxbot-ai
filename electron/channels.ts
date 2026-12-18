@@ -5,6 +5,8 @@ export const channels = {
   getStudioMcpStatus: "studio-mcp:get-status",
   openCodeStartupProgress: "opencode:startup-progress",
   getInstructionFiles: "opencode:get-instruction-files",
+  getUnoRouterCatalog: "unorouter:get-catalog",
+  setUnoRouterModels: "unorouter:set-models",
   getVersion: "app:get-version",
   installUpdate: "app:install-update",
   loadConfig: "config:load",

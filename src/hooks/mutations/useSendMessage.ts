@@ -15,9 +15,15 @@ import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
 import { usePreferences } from "@/providers/PreferencesProvider";
 
+interface SendFile {
+  mime: string;
+  url: string;
+  filename?: string;
+}
+
 interface SendMessageInput {
   text: string;
-  images?: Array<{ mime: string; url: string; filename?: string }>;
+  files?: SendFile[];
   studioTargetReference?: string | null;
 }
 
@@ -33,15 +39,14 @@ export function useSendMessage(options?: { onError?: (error: Error) => void }) {
   const queryClient = useQueryClient();
 
   return useMutation<void, Error, SendMessageInput, SendMessageContext | undefined>({
-    mutationFn: async ({ text, images, studioTargetReference }: SendMessageInput) => {
+    mutationFn: async ({ text, files, studioTargetReference }: SendMessageInput) => {
       if (!client || !activeSessionId) throw new Error("No client or session");
 
       const parts: Array<{ type: string; [k: string]: unknown }> = [{ type: "text", text }];
-      if (images) {
-        for (const img of images) {
-          parts.push({ type: "file", mime: img.mime, url: img.url, filename: img.filename });
-        }
+      for (const file of files ?? []) {
+        parts.push({ type: "file", mime: file.mime, url: file.url, filename: file.filename });
       }
+      const imageCount = files?.filter((file) => file.mime.startsWith("image/")).length ?? 0;
       const opts: Record<string, unknown> = {
         sessionID: activeSessionId,
         parts,
@@ -64,7 +69,7 @@ export function useSendMessage(options?: { onError?: (error: Error) => void }) {
       aiTracer.beginTurn({
         sessionID: activeSessionId,
         text,
-        imageCount: images?.length ?? 0,
+        imageCount,
         provider,
         model,
         variant: selectedVariant ?? undefined,
@@ -94,7 +99,8 @@ export function useSendMessage(options?: { onError?: (error: Error) => void }) {
           "chat",
           detailedAnalyticsProperties({
             outcome: "success",
-            has_images: Boolean(images?.length),
+            has_images: Boolean(imageCount),
+            has_attachments: Boolean(files?.length),
             has_studio_target: Boolean(studioTargetReference),
             provider,
             model,
@@ -120,7 +126,8 @@ export function useSendMessage(options?: { onError?: (error: Error) => void }) {
       posthog.capture(
         "message_send_failed",
         errorAnalyticsProperties("chat", "send_message", error, {
-          has_images: Boolean(input.images?.length),
+          has_images: Boolean(input.files?.some((file) => file.mime.startsWith("image/"))),
+          has_attachments: Boolean(input.files?.length),
           has_studio_target: Boolean(input.studioTargetReference),
         }),
       );

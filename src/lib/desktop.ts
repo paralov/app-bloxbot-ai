@@ -37,6 +37,7 @@ import {
   type StudioTargetSelection,
   StudioTargetSelectionSchema,
 } from "@/types/studioTarget";
+import { type UnoRouterCatalog, UnoRouterCatalogSchema } from "@/types/unorouter";
 
 const CONFIG_KEY = "bloxbot-config";
 const DEFAULT_CONFIG: AppConfig = DEFAULT_APP_CONFIG;
@@ -64,6 +65,8 @@ interface DesktopEffects {
   readonly getStudioMcpStatus: Effect.Effect<StudioMcpStatus, DesktopError>;
   readonly getVersion: Effect.Effect<string, DesktopError>;
   readonly getInstructionFiles: Effect.Effect<readonly InstructionFile[], DesktopError>;
+  readonly getUnoRouterCatalog: Effect.Effect<UnoRouterCatalog, DesktopError>;
+  readonly setUnoRouterModels: (enabled: boolean) => Effect.Effect<void, DesktopError>;
   readonly openUrl: (url: string) => Effect.Effect<void, DesktopError>;
   readonly showSystemNotification: (
     notification: SystemNotification,
@@ -133,6 +136,13 @@ const browserEffects: DesktopEffects = {
   getStudioMcpStatus: Effect.succeed({ state: "starting" }),
   getVersion: Effect.succeed("0.5.2"),
   getInstructionFiles: Effect.succeed([]),
+  getUnoRouterCatalog: Effect.fail(
+    new DesktopError({ message: "UnoRouter's catalog is only available in the desktop app." }),
+  ),
+  setUnoRouterModels: () =>
+    Effect.fail(
+      new DesktopError({ message: "UnoRouter's models are only available in the desktop app." }),
+    ),
   openUrl: (url) =>
     Effect.sync(() => window.open(url, "_blank", "noopener,noreferrer")).pipe(Effect.asVoid),
   showSystemNotification: () => Effect.succeed(false),
@@ -237,6 +247,11 @@ function makeBridgeEffects(api: DesktopApi): DesktopEffects {
     getInstructionFiles: invoke("Failed to read instruction files", () =>
       api.getInstructionFiles(),
     ).pipe(decodeBridgeValue("Instruction files are invalid", Schema.Array(InstructionFileSchema))),
+    getUnoRouterCatalog: invoke("Failed to read UnoRouter's models", () =>
+      api.getUnoRouterCatalog(),
+    ).pipe(decodeBridgeValue("UnoRouter's catalog is invalid", UnoRouterCatalogSchema)),
+    setUnoRouterModels: (enabled) =>
+      invoke("Failed to apply UnoRouter's models", () => api.setUnoRouterModels(enabled)),
     openUrl: (url) => invoke("Failed to open the URL", () => api.openUrl(url)),
     showSystemNotification: (notification) =>
       invoke("Failed to show a system notification", () =>
@@ -301,6 +316,8 @@ export const desktop: DesktopApi = {
     window.bloxbot?.onOpenCodeStartupProgress(listener) ?? (() => {}),
   getVersion: () => runPromise(desktopEffects.getVersion),
   getInstructionFiles: () => runPromise(desktopEffects.getInstructionFiles),
+  getUnoRouterCatalog: () => runPromise(desktopEffects.getUnoRouterCatalog),
+  setUnoRouterModels: (enabled) => runPromise(desktopEffects.setUnoRouterModels(enabled)),
   openUrl: (url) => runPromise(desktopEffects.openUrl(url)),
   showSystemNotification: (notification) =>
     runPromise(desktopEffects.showSystemNotification(notification)),

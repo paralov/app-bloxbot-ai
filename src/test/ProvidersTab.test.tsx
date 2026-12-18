@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@/components/theme-provider";
 
 const hidden = vi.hoisted(() => ({ toggle: vi.fn(), set: new Set<string>() }));
+const unoRouter = vi.hoisted(() => ({ enabled: false, set: vi.fn() }));
 const connected = vi.hoisted(() => ({ ids: ["anthropic"] }));
 
 const model = (id: string, name: string, providerId: string, providerName: string) => ({
@@ -35,10 +36,20 @@ vi.mock("@/providers/PreferencesProvider", () => ({
     selectedModel: null,
     hiddenModels: hidden.set,
     toggleModelVisibility: hidden.toggle,
+    showUnoRouterCatalog: unoRouter.enabled,
+    setShowUnoRouterCatalog: unoRouter.set,
   }),
 }));
 
 import Settings from "@/components/Settings";
+
+vi.mock("@/lib/desktop", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/desktop")>();
+  return {
+    ...actual,
+    desktop: { ...actual.desktop, setUnoRouterModels: vi.fn().mockResolvedValue(undefined) },
+  };
+});
 
 function open() {
   render(
@@ -54,6 +65,8 @@ describe("Settings: providers and their models", () => {
   beforeEach(() => {
     hidden.toggle.mockClear();
     hidden.set = new Set();
+    unoRouter.enabled = false;
+    unoRouter.set.mockClear();
     connected.ids = ["anthropic"];
   });
 
@@ -74,6 +87,18 @@ describe("Settings: providers and their models", () => {
     open();
     await screen.findByRole("heading", { name: "Providers" });
     expect(screen.queryByRole("button", { name: "Models" })).not.toBeInTheDocument();
+  });
+
+  it("offers UnoRouter's catalog as an opt-in", async () => {
+    open();
+    const toggle = await screen.findByRole("switch", {
+      name: "Show UnoRouter models in the model picker",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(unoRouter.set).toHaveBeenCalledWith(true));
   });
 
   it("lists a connected provider's models under it, and turns them on and off", async () => {

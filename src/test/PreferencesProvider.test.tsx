@@ -186,4 +186,19 @@ describe("notification preferences", () => {
 
     expect(result.current.notifications.kinds.finished).toBe(true);
   });
+
+  it("keeps UnoRouter's catalog off until it's chosen, and saves the choice", async () => {
+    mocks.loadConfig.mockResolvedValue({
+      ...DEFAULT_APP_CONFIG,
+      analyticsNoticeVersion: 99,
+    });
+    const { result } = renderPreferences();
+    await waitFor(() => expect(mocks.loadConfig).toHaveBeenCalled());
+    await waitFor(() => expect(result.current.showUnoRouterCatalog).toBe(false));
+
+    act(() => result.current.setShowUnoRouterCatalog(true));
+
+    expect(result.current.showUnoRouterCatalog).toBe(true);
+    expect(mocks.patchConfig).toHaveBeenCalledWith({ showUnoRouterCatalog: true });
+  });
 });

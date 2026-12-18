@@ -14,6 +14,7 @@ export const qk = {
   permissions: (id: string) => ["sessions", id, "permissions"] as const,
   config: ["config"] as const,
   instructions: ["instructions"] as const,
+  unoRouterCatalog: ["unorouter-catalog"] as const,
   studioConnection: ["studio-connection"] as const,
   // Studio can hand the same key to another place, so the place's ID and name count too.
   uploadAccess: (studio: StudioTarget | null, modelUrl: string | null) =>
